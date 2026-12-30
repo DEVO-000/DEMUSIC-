@@ -293,7 +293,6 @@ public final class DmWindow {
     public void onLikeChanged() {
         ImageView iv = dlHeart;
         if (iv != null) iv.setImageResource(PlaybackService.isLiked() ? R.drawable.ic_dm_heart : R.drawable.ic_dm_heart_border);
-        if (menuCard != null && menuCard.getVisibility() == View.VISIBLE) showMenu();
     }
 
     // ------------------------------------------------------------------ anchored, swipe-dismissable container
