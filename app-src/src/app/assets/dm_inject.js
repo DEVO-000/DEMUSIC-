@@ -118,42 +118,51 @@
     return document.title.replace(/\s*[-–]\s*YouTube(\s+Music)?\s*$/, '');
   }
   function __dmCleanA(s) { try { s = (s || '').replace(/\s*-\s*Topic$/i, '').replace(/\s*-\s*VEVO$/i, '').trim(); } catch (_) {} return s; }
+  // The artist must never be the song title: every candidate is compared with the title first.
+  function __dmArtistOk(c) {
+    c = __dmCleanA(c);
+    if (!c || c.length < 2 || c.length > 90) return '';
+    var t = (__dmTitle() || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    var c2 = c.toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!t) return c;
+    if (c2 === t) return '';                                   // YouTube repeats the title when the artist is unknown
+    if (c2.indexOf(t + ' - ') === 0 || c2.indexOf(t + ' — ') === 0) return c.substring(c2.indexOf(t) + t.length + 2).trim() || '';
+    return c;
+  }
   function __dmArtist() {
-    try { var ms = navigator.mediaSession; if (ms && ms.metadata && ms.metadata.artist) return __dmCleanA(ms.metadata.artist); } catch (_) {}
+    try { var ms = navigator.mediaSession; if (ms && ms.metadata && ms.metadata.artist) { var a0 = __dmArtistOk(ms.metadata.artist); if (a0) return a0; } } catch (_) {}
     try {
       var pb = document.querySelector('ytmusic-player-bar');
       if (pb) {
+        // the player bar lists the artist as the first link of the subtitle, separated from the title by a dot
         var links = pb.querySelectorAll('.content-info-wrapper .subtitle a, .subtitle a');
         for (var li = 0; li < links.length; li++) {
-          var lt = (links[li].textContent || '').trim();
-          if (lt && lt.length < 90) return __dmCleanA(lt);
+          var a1 = __dmArtistOk(links[li].textContent);
+          if (a1) return a1;
         }
         var st = pb.querySelector('.content-info-wrapper .subtitle, .subtitle');
         if (st) {
-          var t = (st.textContent || '').trim();
-          if (t) { var p = t.split(/[•·]/); if (p.length > 1 && p[0].trim()) return __dmCleanA(p[0].trim()); }
+          var parts = (st.textContent || '').split(/[•·]/);
+          for (var pi = 0; pi < parts.length; pi++) { var a2 = __dmArtistOk(parts[pi]); if (a2) return a2; }
         }
       }
     } catch (_) {}
     try {
       var pp = document.querySelector('ytmusic-player-page');
       if (pp) {
-        var bls = pp.querySelectorAll('.byline a, [slot="by-line"] a, .subtitle a, yt-formatted-string');
-        for (var bi = 0; bi < bls.length; bi++) {
-          var bt = (bls[bi].textContent || '').trim();
-          if (bt && bt.length > 1 && bt.length < 90 && !/\d/.test(bt.charAt(0))) return __dmCleanA(bt);
-        }
+        var bls = pp.querySelectorAll('.byline a, [slot="by-line"] a, yt-formatted-string[slot="by-line"] a, .subtitle a');
+        for (var bi = 0; bi < bls.length; bi++) { var a3 = __dmArtistOk(bls[bi].textContent); if (a3) return a3; }
       }
     } catch (_) {}
-    try { var ipr = window.ytInitialPlayerResponse; if (ipr && ipr.videoDetails && ipr.videoDetails.author) return __dmCleanA(ipr.videoDetails.author); } catch (_) {}
+    try { var ipr = window.ytInitialPlayerResponse; if (ipr && ipr.videoDetails && ipr.videoDetails.author) { var a4 = __dmArtistOk(ipr.videoDetails.author); if (a4) return a4; } } catch (_) {}
     try {
       var mp = document.querySelector('#movie_player, ytm-player');
-      if (mp && mp.getPlayerResponse) { var pr = mp.getPlayerResponse(); if (pr && pr.videoDetails && pr.videoDetails.author) return __dmCleanA(pr.videoDetails.author); }
+      if (mp && mp.getPlayerResponse) { var pr = mp.getPlayerResponse(); if (pr && pr.videoDetails && pr.videoDetails.author) { var a5 = __dmArtistOk(pr.videoDetails.author); if (a5) return a5; } }
     } catch (_) {}
     try {
       var dt = (document.title || '').replace(/\s*[-–—]\s*YouTube(\s+Music)?\s*$/i, '');
       var dx = dt.split(/\s+[-–—]\s+/);
-      if (dx.length >= 2) { var da = dx[0].trim(); if (da && da.length < 90) return __dmCleanA(da); }
+      if (dx.length >= 2) { var a6 = __dmArtistOk(dx[0]); if (a6) return a6; }
     } catch (_) {}
     return '';
   }

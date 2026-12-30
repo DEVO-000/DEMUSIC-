@@ -30,28 +30,6 @@ public final class MenuActions {
         }
     }
 
-    public static final class Guide implements Runnable {
-        private final MainActivity act;
-        private final DmWindow win;
-
-        public Guide(DmWindow dmWindow, MainActivity mainActivity) {
-            this.win = dmWindow;
-            this.act = mainActivity;
-        }
-
-        @Override // java.lang.Runnable
-        public void run() {
-            try {
-                if (this.win != null) {
-                    this.win.close();
-                }
-                Onboarding.showGuide(this.act);
-            } catch (Throwable th) {
-                DlHelper.infoToast(this.act, "Не удалось открыть инструкцию");
-            }
-        }
-    }
-
     public static final class CrashLog implements Runnable {
         private final MainActivity act;
         private final DmWindow win;

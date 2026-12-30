@@ -38,7 +38,7 @@ import java.io.InputStream;
 import java.util.List;
 
 public class MainActivity extends Activity {
-    static final String VERSION = "2.9.2";
+    static final String VERSION = "2.9.3";
     static final int COLOR_DANGER = 0xFFE5484D;
     static final int COLOR_OK = 0xFF34C759;
     static final int COLOR_WARN = 0xFFF5A524;
@@ -182,20 +182,71 @@ public class MainActivity extends Activity {
         buildFab();
         win = new DmWindow(this);
         startEngine(true);
-        if (Build.VERSION.SDK_INT >= 33 && !Onboarding.needsFirstRun(this)) {
-            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            try {
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+            } catch (Throwable ignored) {
+            }
         }
         dmReqStorage();
-        if (!Onboarding.needsFirstRun(this)) {
+        if (!getSharedPreferences("dm", 0).getBoolean("hint_shown", false)) {
+            getSharedPreferences("dm", 0).edit().putBoolean("hint_shown", true).apply();
             Toast.makeText(this, "Кнопка — меню. Удерживайте — скачать песню. Свайп сверху — обновить.", Toast.LENGTH_SHORT).show();
         }
+        applyImmersive();
         root.postDelayed(() -> {
+            if (Build.VERSION.SDK_INT >= 30) applyImmersive();
             WebView w = web;
             if (w != null && (w.getUrl() == null || w.getUrl().startsWith("file:"))) loadHome();
         }, 900L);
         DmApp.set(this);
         YtEngine.initAsync(this);
-        Onboarding.showIfNeeded(this);
+    }
+
+    // ------------------------------------------------------------------ status bar
+
+    static boolean immersiveWanted(Context ctx) {
+        try {
+            return ctx.getSharedPreferences("dm", 0).getBoolean("immersive", true);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    void toggleImmersive() {
+        boolean now = !immersiveWanted(this);
+        getSharedPreferences("dm", 0).edit().putBoolean("immersive", now).apply();
+        applyImmersive();
+        toast(now ? "Строка состояния скрыта" : "Строка состояния показана");
+    }
+
+    /** Hides the phone's status bar (and the strip it leaves at the top) unless the user turned it back on. */
+    void applyImmersive() {
+        boolean hide = immersiveWanted(this);
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                android.view.WindowInsetsController c = getWindow().getInsetsController();
+                if (c != null) {
+                    int bars = android.view.WindowInsets.Type.statusBars();
+                    if (hide) {
+                        c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                        c.hide(bars);
+                    } else {
+                        c.show(bars);
+                    }
+                }
+            } catch (Throwable th) {
+                DlHelper.noteError(th);
+            }
+        } else if (Build.VERSION.SDK_INT >= 16) {
+            try {
+                android.view.View d = getWindow().getDecorView();
+                int flags = android.view.View.SYSTEM_UI_FLAG_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
+                d.setSystemUiVisibility(hide ? flags : (d.getSystemUiVisibility() & ~flags));
+            } catch (Throwable th) {
+                DlHelper.noteError(th);
+            }
+        }
     }
 
     private void dmReqStorage() {
@@ -210,7 +261,10 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (Onboarding.back(this)) return;
+        if (UpdateWindow.isShown()) {
+            UpdateWindow.dismiss();
+            return;
+        }
         if (fullView != null) {
             exitFullscreen();
             return;
@@ -245,6 +299,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (Build.VERSION.SDK_INT < 30) applyImmersive();
         Bypass.onAppResumed(this);
         AppUpdate.scheduleStartupCheck(this);
         applyVpnRoute(VpnUtil.isVpnActive(this), false);
@@ -273,14 +328,14 @@ public class MainActivity extends Activity {
             web = null;
         }
         Bypass.onAppDestroyed(this);
-        Onboarding.detach(this);
+        UpdateWindow.dismiss();
         super.onDestroy();
     }
 
     // ------------------------------------------------------------------ WebView
 
     private void buildWeb() {
-        WebView w = new WebView(this);
+        WebView w = new BgWebView(this);
         web = w;
         w.setBackgroundColor(isDark ? 0xFF111111 : 0xFFFFFFFF);
         WebSettings s = w.getSettings();
@@ -328,6 +383,22 @@ public class MainActivity extends Activity {
         w.addJavascriptInterface(new Bridge(), "DmNative");
         w.addJavascriptInterface(new DmExtra(this), "DmExtra");
         root.addView(w, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    /**
+     * WebView that keeps thinking it is on screen: Android WebView otherwise pauses a <b>video</b>
+     * element when the app goes to the background (audio-only songs keep playing, songs with a
+     * clip stop) — this is the usual fix for background playback in WebView players.
+     */
+    static final class BgWebView extends WebView {
+        BgWebView(Context ctx) {
+            super(ctx);
+        }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(View.VISIBLE);
+        }
     }
 
     private final class DmChrome extends WebChromeClient {
@@ -540,33 +611,33 @@ public class MainActivity extends Activity {
     private float startY;
 
     /**
-     * Where a window should appear so it never covers the floating button:
-     * the button in the top half -> window slides up from the bottom edge (and vice-versa);
-     * the button on the right -> window hugs the left edge (and vice-versa).
+     * Where a window should appear: always at the bottom edge (as before), on the same side as the
+     * floating button, and never covering it — above the button when it sits low, below it when it
+     * sits high.
      */
     static final class Anchor {
-        final boolean fromBottom;
         final boolean alignStart;
         final int topMargin;
         final int bottomMargin;
         final int sideMargin;
 
-        Anchor(boolean fromBottom, boolean alignStart, int topMargin, int bottomMargin, int sideMargin) {
-            this.fromBottom = fromBottom;
+        Anchor(boolean alignStart, int topMargin, int bottomMargin, int sideMargin) {
             this.alignStart = alignStart;
             this.topMargin = topMargin;
             this.bottomMargin = bottomMargin;
             this.sideMargin = sideMargin;
         }
 
+        boolean fromBottom() {
+            return true;
+        }
+
         int gravity() {
-            return (fromBottom ? Gravity.BOTTOM : Gravity.TOP) | (alignStart ? Gravity.START : Gravity.END);
+            return Gravity.BOTTOM | (alignStart ? Gravity.START : Gravity.END);
         }
     }
 
-    /** Space a window may occupy on the axis it opens on, i.e. everything except the button's zone. */
     Anchor windowAnchor() {
-        boolean fromBottom = true;
         boolean alignStart = false;
         int top = dp(36);
         int bottom = dp(12);
@@ -576,29 +647,25 @@ public class MainActivity extends Activity {
             if (fab != null && h > 0 && w > 0) {
                 float cy = fab.getY() + fab.getHeight() / 2f;
                 float cx = fab.getX() + fab.getWidth() / 2f;
-                fromBottom = cy < h / 2f;          // button near the top -> window at the bottom
-                alignStart = cx > w * 0.55f;       // button on the right -> window on the left
-                if (fromBottom) {
-                    // window at the bottom edge; it may not reach up to the button
-                    top = Math.min(h / 2, (int) fab.getY() + fab.getHeight() + dp(10));
-                    bottom = dp(12);
+                alignStart = cx < w * 0.45f;      // button on the left -> window on the left
+                if (cy >= h / 2f) {
+                    // button in the lower half: the window sits above it
+                    bottom = Math.max(dp(12), h - (int) fab.getY() + dp(10));
                 } else {
-                    // window at the top edge; it may not reach down to the button
-                    top = dp(36);
-                    bottom = Math.min(h / 2, h - (int) fab.getY() + dp(10));
+                    // button in the upper half: the window may not reach up to it
+                    top = Math.max(dp(36), (int) fab.getY() + fab.getHeight() + dp(10));
                 }
             }
         } catch (Throwable ignored) {
         }
-        return new Anchor(fromBottom, alignStart, top, bottom, dp(12));
+        return new Anchor(alignStart, top, bottom, dp(16));
     }
 
-    /** Maximum height for a bottom-anchored / top-anchored window so it does not reach the button. */
+    /** Maximum height for a window so it fits between the screen top and the button zone. */
     int windowMaxHeight(Anchor a) {
         int h = root.getHeight();
         if (h <= 0) return -1;
-        if (a.fromBottom) return Math.max(dp(160), h - a.bottomMargin - a.topMargin - dp(8));
-        return Math.max(dp(160), h - a.topMargin - a.bottomMargin - dp(8));
+        return Math.max(dp(160), h - a.topMargin - a.bottomMargin - dp(4));
     }
 
     void updateFabDot() {

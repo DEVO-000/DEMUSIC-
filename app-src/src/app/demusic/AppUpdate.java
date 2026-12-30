@@ -45,6 +45,7 @@ public final class AppUpdate {
         String apkUrl = "";
         String notes = "";
         String sha256 = "";
+        java.util.ArrayList<String> notesList = new java.util.ArrayList<>();
 
         static Info parse(String json) {
             if (json == null || json.length() == 0) return null;
@@ -59,6 +60,19 @@ public final class AppUpdate {
                 info.apkUrl = url;
                 info.notes = o.optString("notes", "");
                 info.sha256 = o.optString("sha256", "");
+                // the update window shows a list; lines starting with '#' are headers
+                org.json.JSONArray arr = o.optJSONArray("notesList");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        String line = arr.optString(i, "");
+                        if (!line.isEmpty()) info.notesList.add(line);
+                    }
+                } else if (!info.notes.isEmpty()) {
+                    for (String line : info.notes.split("\\n")) {
+                        String t = line.trim();
+                        if (!t.isEmpty()) info.notesList.add(t.startsWith("•") ? t.substring(1).trim() : t);
+                    }
+                }
                 return info;
             } catch (Throwable th) {
                 return null;
@@ -131,18 +145,12 @@ public final class AppUpdate {
         }
     }
 
+    /** The update window: the HTML card (with the globe) shown on top of the app. */
     private static void showDialog(final Activity activity, final Info info) {
         try {
-            String msg = "Доступна версия " + info.versionName + " (у вас " + currentVersionName(activity) + ").";
-            if (info.notes != null && info.notes.length() > 0) msg = msg + "\n\n" + info.notes;
-            new AlertDialog.Builder(activity)
-                    .setTitle("Обновление DEMUSIC+")
-                    .setMessage(msg)
-                    .setPositiveButton("Скачать", (dialog, which) -> DownloadService.enqueueUpdate(activity, info.apkUrl, apkName(info)))
-                    .setNegativeButton("Позже", null)
-                    .setCancelable(true)
-                    .show();
+            UpdateWindow.show(activity, info);
         } catch (Throwable th) {
+            DlHelper.noteError(th);
             DlHelper.infoToast(activity, "Доступно обновление " + info.versionName);
         }
     }

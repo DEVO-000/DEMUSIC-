@@ -21,7 +21,8 @@ BASE_APK="${BASE_APK:?set BASE_APK}"
 JDK="${JDK:-}"
 BUILD_TOOLS="${BUILD_TOOLS:?set BUILD_TOOLS}"
 ANDROID_JAR="${ANDROID_JAR:?set ANDROID_JAR}"
-DEX2JAR="${DEX2JAR:?set DEX2JAR (path to d2j-dex2jar.sh)}"
+DEX2JAR="${DEX2JAR:-}"
+CP_JARS="${CP_JARS:-}"   # optional: pre-built compile classpath "lib1.jar:lib2.jar" (skips dex2jar)
 VERSION="${VERSION:-2.9.2}"
 VERSION_CODE="${VERSION_CODE:-20}"
 BASE_VERSION="${BASE_VERSION:-2.9.1}"
@@ -46,14 +47,21 @@ mkdir -p "$WORK/cp" "$WORK/lib"
 python3 "$HERE/build/strip_dex.py" "$WORK/base/classes.dex" "$WORK/lib/classes2.dex" "Lapp/demusic/" "Lapp/demusic/R"
 python3 "$HERE/build/strip_dex.py" "$WORK/base/classes2.dex" "$WORK/lib/classes3.dex" "Lapp/demusic/" "Lapp/demusic/R"
 # Compile-time view of the same dex files (javac/d8 need class files; used only on the classpath).
-sh "$DEX2JAR" -f -o "$WORK/cp/lib1.jar" "$WORK/lib/classes2.dex" >/dev/null
-sh "$DEX2JAR" -f -o "$WORK/cp/lib2.jar" "$WORK/lib/classes3.dex" >/dev/null
+if [ -n "$CP_JARS" ]; then
+  # the classpath jars were built earlier from the same (stripped) library dex files
+  IFS=':' read -r J1 J2 <<< "$CP_JARS"
+  cp "$J1" "$WORK/cp/lib1.jar"; cp "$J2" "$WORK/cp/lib2.jar"
+else
+  [ -n "$DEX2JAR" ] || { echo "set DEX2JAR or CP_JARS" >&2; exit 1; }
+  sh "$DEX2JAR" -f -o "$WORK/cp/lib1.jar" "$WORK/lib/classes2.dex" >/dev/null
+  sh "$DEX2JAR" -f -o "$WORK/cp/lib2.jar" "$WORK/lib/classes3.dex" >/dev/null
+fi
 LIB_DEX="$WORK/lib/classes2.dex $WORK/lib/classes3.dex"
 
 echo "== 3/7 compile app sources"
 "$JAVAC" --release 8 -nowarn -encoding UTF-8 \
   -cp "$WORK/cp/lib1.jar:$WORK/cp/lib2.jar:$ANDROID_JAR" \
-  -d "$WORK/app" $(find "$HERE/src/app/demusic" -name '*.java')
+  -d "$WORK/app" $(find "$HERE/src/app/demusic" "$HERE/src/app/lame" -name '*.java')
 
 echo "== 4/7 dex (d8)"
 mkdir -p "$WORK/lib/app"

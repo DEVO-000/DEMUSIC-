@@ -256,11 +256,11 @@ public final class DmWindow {
     /** Lays the window out on the edge opposite to the button. */
     private void applyAnchor(AnchorWrap wrap) {
         MainActivity.Anchor a = activity.windowAnchor();
-        int width = Math.min(dp(300), Math.max(dp(240), activity.root.getWidth() - dp(24)));
+        int width = Math.max(dp(200), Math.min(dp(280), activity.root.getWidth() - dp(24)));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, -2, a.gravity());
         lp.setMargins(a.alignStart ? a.sideMargin : 0, a.topMargin, a.alignStart ? 0 : a.sideMargin, a.bottomMargin);
         wrap.setMaxHeight(activity.windowMaxHeight(a));
-        wrap.setAnchor(a.fromBottom);
+        wrap.setAnchor(true);
         ViewParent p = wrap.getParent();
         if (p instanceof FrameLayout) wrap.setLayoutParams(lp);
     }
@@ -274,7 +274,7 @@ public final class DmWindow {
         lp.gravity = a.gravity();
         lp.setMargins(a.alignStart ? a.sideMargin : 0, a.topMargin, a.alignStart ? 0 : a.sideMargin, a.bottomMargin);
         w.setMaxHeight(activity.windowMaxHeight(a));
-        w.setAnchor(a.fromBottom);
+        w.setAnchor(true);
         w.setLayoutParams(lp);
     }
 
@@ -403,7 +403,7 @@ public final class DmWindow {
     }
 
     private void attach(AnchorWrap w) {
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(300), -2, Gravity.BOTTOM | Gravity.END);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(280), -2, Gravity.BOTTOM | Gravity.END);
         activity.root.addView(w, lp);
     }
 
@@ -454,18 +454,20 @@ public final class DmWindow {
         menuCard.addView(row, rowLp);
         addMenuRow(menuCard, "Скачать песню", "Текущий трек", () -> activity.openDownloadWindow());
         addMenuRow(menuCard, "Стратегии VelaMirel", activity.currentStrategyText(), this::showStrategies);
-        addMenuRow(menuCard, "Поиск стратегии", "Автопилот VelaMirel · переподбор", () -> {
+        addMenuRow(menuCard, "Поиск стратегии", TimeStrategy.describe(activity) + " · переподбор", () -> {
             close();
             activity.autoFindStrategy();
         });
-        addMenuRow(menuCard, "Запомненные стратегии", TimeStrategy.describe(activity), this::showMemory);
+        addMenuRow(menuCard, "Строка состояния", MainActivity.immersiveWanted(activity) ? "Скрыта · нажать, чтобы показать" : "Показана · нажать, чтобы скрыть", () -> {
+            close();
+            activity.toggleImmersive();
+        });
         if (activity.isDetubeInstalled()) {
             addMenuRow(menuCard, "Открыть DeTube+ (YouTube)", "", () -> {
                 close();
                 activity.openDetube();
             });
         }
-        addMenuRow(menuCard, "Инструкция", "Как пользоваться приложением", new MenuActions.Guide(this, activity));
         addMenuRow(menuCard, "Проверить обновления", AppUpdate.menuSubtitle(activity), new MenuActions.UpdateCheck(this, activity));
         addMenuRow(menuCard, "Журнал ошибок", DlHelper.crashLogSummary(activity), new MenuActions.CrashLog(this, activity));
         addMenuRow(menuCard, "О приложении", "Версия " + MainActivity.VERSION, this::showAbout);
@@ -678,7 +680,7 @@ public final class DmWindow {
         dlList.removeAllViews();
         dlBtnRow.setVisibility(View.GONE);
         dlStatus.setVisibility(View.VISIBLE);
-        dlStatus.setText(YtEngine.ready() ? "Ищем потоки…" : "Первый запуск движка скачивания — до минуты…");
+        dlStatus.setText("Ищем ссылку на звук…");
         dlProgress.setVisibility(View.VISIBLE);
         openCard(dlWrap);
         final String vid = this.dlVideoId;
@@ -773,7 +775,7 @@ public final class DmWindow {
         if (list == null || selected >= list.size()) return;
         DownloadService.Fmt fmt = list.get(selected);
         close();
-        DownloadService.download(activity, fmt.url, DownloadService.fileName(dlArtist, dlTitle, dlVideoId, fmt.ext), dlVideoId, fmt.kind);
+        DownloadService.download(activity, fmt.url, DownloadService.fileName(dlArtist, dlTitle, dlVideoId, fmt.ext), dlVideoId, fmt.kind, dlTitle, dlArtist);
     }
 
     private void fetchFormatsDone(List<DownloadService.Fmt> list) {
@@ -861,13 +863,12 @@ public final class DmWindow {
 
     private static String aboutText() {
         return "DEMUSIC+ " + MainActivity.VERSION + " — YouTube Music в приложении: без рекламы и баннеров «в приложении», с фоновым воспроизведением и медиа-уведомлением (название, исполнитель, обложка, переключение треков, любимые и ползунок позиции).\n\n"
-                + "Круглая кнопка-лого: касание — меню, удерживание — окно скачивания песни, можно перетаскивать. Окна открываются с противоположного от кнопки края и никогда её не перекрывают; закрыть окно можно свайпом или касанием кнопки.\n\n"
+                + "Круглая кнопка-лого: касание — меню, удерживание — окно скачивания песни, можно перетаскивать. Окна открываются снизу рядом с кнопкой и никогда её не перекрывают; закрыть окно можно свайпом или касанием кнопки. Строка состояния телефона скрыта — показать её обратно можно в меню («Строка состояния»).\n\n"
                 + "Если после нажатия «плей» звук не пошёл — приложение само перезапускает воспроизведение, при необходимости меняет стратегию или перезагружает страницу.\n\n"
-                + "Скачивание — очередь до трёх файлов одновременно, уведомление с прогрессом, остатком и кнопкой «Отменить»; файлы сохраняются в Music/DEMUSIC+.\n\n"
-                + "Обход блокировок — движок VelaMirel: локальный прокси без VPN на свободном порту, автопилот DPI сам подбирает и запоминает стратегию для каждой сети (Wi-Fi и оператора) и времени суток (утро, день, вечер, ночь) — см. меню «Запомненные стратегии»; есть ручные методы и свои флаги; при активном VPN трафик идёт напрямую. Когда приложение свёрнуто и ничего не играет, движок останавливается, чтобы не мешать другим приложениям с обходом.\n\n"
+                + "Скачивание — без yt-dlp: ссылка на звук берётся напрямую у YouTube (как в YoutubeToMP3), файл сохраняется как MP3 192 кбит/с с названием, исполнителем и обложкой либо как M4A без перекодирования; очередь до трёх файлов одновременно, уведомление с прогрессом и кнопкой «Отменить»; файлы лежат в Music/DEMUSIC+.\n\n"
+                + "Обход блокировок — движок VelaMirel: локальный прокси без VPN на свободном порту, автопилот DPI сам подбирает и запоминает стратегию для каждой сети (Wi-Fi и оператора) и времени суток (утро, день, вечер, ночь) — стратегия показана в меню под «Поиск стратегии»; есть ручные методы и свои флаги; при активном VPN трафик идёт напрямую. Когда приложение свёрнуто и ничего не играет, движок останавливается, чтобы не мешать другим приложениям с обходом.\n\n"
                 + "Обновления проверяются автоматически при запуске; установить их можно прямо из приложения.\n\n"
-                + "Начальная инструкция показывается при первом запуске и доступна в меню — «Инструкция».\n\n"
-                + "Приложение использует движок VelaMirel (https://github.com/FershAni/VelaMirel) и yt-dlp (https://github.com/yt-dlp/yt-dlp). Это неофициальное приложение; авторы VelaMirel и yt-dlp не связаны с DEMUSIC+ и не поддерживают его.\n\n"
+                + "Приложение использует движок VelaMirel (https://github.com/FershAni/VelaMirel), yt-dlp (https://github.com/yt-dlp/yt-dlp) и Java-порт кодировщика LAME (java-lame, https://github.com/nwaldispuehl/java-lame, LGPL). Это неофициальное приложение; авторы VelaMirel и yt-dlp не связаны с DEMUSIC+ и не поддерживают его.\n\n"
                 + "--- Лицензия MIT (движок VelaMirel) ---\n"
                 + "Copyright (c) 2026 FershAni / Vela Mirel\n\n"
                 + "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\n"

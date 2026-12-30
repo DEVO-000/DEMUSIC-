@@ -99,8 +99,12 @@ public class DownloadService extends Service {
         volatile long startedAt;
         volatile long lastNotify;
         volatile boolean ownNotified;
+        volatile String title = "";
+        volatile String artist = "";
         volatile File part;
+        volatile File part2;
         volatile File result;
+        volatile String stage = "";      // "" downloading, "convert" encoding to MP3
         volatile String error;
         volatile Thread worker;
         boolean counted;
@@ -133,17 +137,22 @@ public class DownloadService extends Service {
     }
 
     public static void download(Context context, String url, String name, String videoId, int kind) {
-        enqueue(context, url, name, false, videoId, kind);
+        enqueue(context, url, name, false, videoId, kind, "", "");
+    }
+
+    /** Same, plus the track's title/artist (used for the file name and the MP3 tags). */
+    public static void download(Context context, String url, String name, String videoId, int kind, String title, String artist) {
+        enqueue(context, url, name, false, videoId, kind, title == null ? "" : title, artist == null ? "" : artist);
     }
 
     public static void enqueueUpdate(Context context, String url, String name) {
-        enqueue(context, url, name, true, "", KIND_STREAM);
+        enqueue(context, url, name, true, "", KIND_STREAM, "", "");
     }
 
-    private static void enqueue(Context context, String url, String name, boolean update, String videoId, int kind) {
+    private static void enqueue(Context context, String url, String name, boolean update, String videoId, int kind, String title, String artist) {
         Context app = context.getApplicationContext();
         if (name == null) name = "";
-        if (url == null || (!url.startsWith("http://") && !url.startsWith("https://") && !YtEngine.isYtdlp(url))) {
+        if (url == null || (!url.startsWith("http://") && !url.startsWith("https://") && !YtEngine.isYtdlp(url) && !isTrack(url))) {
             DlHelper.errorToast(app, name, new Exception("некорректная ссылка"));
             return;
         }
@@ -155,6 +164,8 @@ public class DownloadService extends Service {
             i.putExtra("update", update);
             i.putExtra("videoId", videoId == null ? "" : videoId);
             i.putExtra("kind", kind);
+            i.putExtra("title", title);
+            i.putExtra("artist", artist);
             boolean started;
             try {
                 if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(i);
@@ -249,6 +260,10 @@ public class DownloadService extends Service {
         job.videoId = intent.getStringExtra("videoId");
         if (job.videoId == null) job.videoId = "";
         job.kind = intent.getIntExtra("kind", KIND_STREAM);
+        job.title = intent.getStringExtra("title");
+        if (job.title == null) job.title = "";
+        job.artist = intent.getStringExtra("artist");
+        if (job.artist == null) job.artist = "";
         if (job.videoId.isEmpty() && job.url != null) {
             java.util.regex.Matcher m = java.util.regex.Pattern.compile("[?&]id=([A-Za-z0-9_-]{11})").matcher(job.url);
             if (m.find()) job.videoId = m.group(1);
@@ -334,6 +349,7 @@ public class DownloadService extends Service {
         try {
             if (job.isUpdate) outcome = downloadUpdate(job);
             else if (YtEngine.isYtdlp(job.url)) outcome = downloadViaYtdlp(job);
+            else if (isTrack(job.url)) outcome = downloadTrack(job);
             else outcome = downloadStream(job);
         } catch (Throwable th) {
             DlHelper.noteError(th);
@@ -395,6 +411,14 @@ public class DownloadService extends Service {
                 try {
                     //noinspection ResultOfMethodCallIgnored
                     part.delete();
+                } catch (Throwable ignored) {
+                }
+            }
+            File part2 = job.part2;
+            if (part2 != null) {
+                try {
+                    //noinspection ResultOfMethodCallIgnored
+                    part2.delete();
                 } catch (Throwable ignored) {
                 }
             }
@@ -621,9 +645,195 @@ public class DownloadService extends Service {
         }
     }
 
+    // ------------------------------------------------------------------ YoutubeToMP3-style track download (no yt-dlp)
+
+    static boolean isTrack(String url) {
+        return url != null && url.startsWith("track:");
+    }
+
+    /** "track:<videoId>:<mp3|m4a>" -> {videoId, format} */
+    static String[] trackParts(String url) {
+        String[] p = url.substring(6).split(":");
+        String vid = p.length > 0 ? p[0] : "";
+        String fmt = p.length > 1 ? p[1] : "mp3";
+        return new String[]{vid, fmt};
+    }
+
+    static volatile YtDirect.Info lastInfo;
+
+    /** Downloads the best audio stream directly (VISIONOS/ANDROID clients), then makes an MP3 (or keeps AAC as M4A). */
+    private int downloadTrack(Job job) {
+        String[] tp = trackParts(job.url);
+        String vid = tp[0];
+        boolean mp3 = !"m4a".equals(tp[1]);
+        File dir = new File(getCacheDir(), "dl");
+        if (!dir.exists()) dir.mkdirs();
+        File part = new File(dir, "track." + job.id + ".part");
+        job.part = part;
+        File out = new File(dir, "track." + job.id + (mp3 ? ".mp3" : ".m4a"));
+        job.part2 = out;
+        try {
+            // the stream URL may be refused (HTTP 403) for a visitor YouTube does not like: start over as a new one, up to 4 times
+            YtDirect.Stream stream = null;
+            YtDirect.Info info = null;
+            for (int attempt = 1; stream == null && attempt <= 4; attempt++) {
+                if (job.cancelled) return STATE_CANCELLED;
+                try {
+                    if (attempt == 1 && lastInfo != null && vid.equals(lastInfo.videoId)) info = lastInfo;
+                    else info = YtDirect.resolve(vid, attempt <= 2);
+                    stream = info.pickAudio(!mp3);
+                    if (stream == null && mp3) stream = info.pickAudio(true);
+                } catch (Throwable th) {
+                    DlHelper.noteError(th);
+                    job.error = th.getMessage() == null ? th.toString() : th.getMessage();
+                    if (th instanceof YtDirect.Unplayable) {
+                        return STATE_ERROR;       // not playable at all: no point in retrying
+                    }
+                    try {
+                        YtDirect.visitor(true);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (stream == null) {
+                job.error = "YouTube не дал ссылку на звук" + (job.error == null ? "" : " (" + job.error + ")");
+                return STATE_ERROR;
+            }
+            if (!vid.isEmpty()) {
+                if ((job.title == null || job.title.isEmpty()) && !info.title.isEmpty()) job.title = info.title;
+                if ((job.artist == null || job.artist.isEmpty()) && !info.author.isEmpty()) job.artist = info.author;
+            }
+            String ext = mp3 ? "mp3" : "m4a";
+            job.name2 = fileName(job.artist, job.title, vid, ext);
+            long total = stream.contentLength > 0 ? stream.contentLength : -1L;
+            boolean complete = false;
+            for (int attempt = 1; !complete && attempt <= 4; attempt++) {
+                if (job.cancelled) return STATE_CANCELLED;
+                try {
+                    final long expected = total;
+                    complete = DmNet.download(stream.url, part, YtDirect.streamHeaders(), () -> job.cancelled, (done, tot) -> {
+                        job.done = done;
+                        job.total = tot > 0 ? tot : expected;
+                        notifyProgress(job);
+                    }, 5);
+                    break;
+                } catch (DmNet.HttpException e) {
+                    if (e.code != 403 && e.code != 404 && e.code != 410) {
+                        job.error = "HTTP " + e.code;
+                        return STATE_ERROR;
+                    }
+                    DlHelper.noteError(e);
+                    job.error = "сервер отклонил ссылку (HTTP " + e.code + ") — пробую заново (" + attempt + "/4)";
+                    //noinspection ResultOfMethodCallIgnored
+                    part.delete();
+                    job.done = 0;
+                    job.total = -1;
+                    if (job.cancelled) return STATE_CANCELLED;
+                    try {
+                        info = YtDirect.resolve(vid, true);
+                        YtDirect.Stream again = info.pickAudio(!mp3);
+                        if (again == null && mp3) again = info.pickAudio(true);
+                        if (again != null) {
+                            stream = again;
+                            total = stream.contentLength > 0 ? stream.contentLength : -1L;
+                        }
+                    } catch (Throwable th) {
+                        DlHelper.noteError(th);
+                    }
+                }
+            }
+            if (!complete || job.cancelled) {
+                //noinspection ResultOfMethodCallIgnored
+                part.delete();
+                return job.cancelled ? STATE_CANCELLED : STATE_ERROR;
+            }
+            job.error = null;
+            if (mp3) {
+                job.stage = "convert";
+                job.startedAt = System.currentTimeMillis();
+                job.total = part.length() * 1000L;
+                byte[] cover = coverBytes(vid, info);
+                notifyProgress(job);
+                AudioConvert.Result r = AudioConvert.toMp3(part, out, job.title, job.artist, cover, 192, fraction -> {
+                    job.done = (long) (fraction * job.total);
+                    notifyProgress(job);
+                }, () -> job.cancelled);
+                //noinspection ResultOfMethodCallIgnored
+                part.delete();
+                job.part = null;
+                job.result = r.file;
+            } else {
+                AudioConvert.copy(part, out);
+                //noinspection ResultOfMethodCallIgnored
+                part.delete();
+                job.part = null;
+                job.result = out;
+            }
+            job.stage = "";
+            int saved = saveFile(job.name2, out);
+            //noinspection ResultOfMethodCallIgnored
+            out.delete();
+            job.error = saved == 1 ? null : DlHelper.lastErrorText();
+            return saved == 1 ? STATE_DONE : STATE_ERROR;
+        } catch (Throwable th) {
+            DlHelper.noteError(th);
+            job.error = DlHelper.text(th);
+            //noinspection ResultOfMethodCallIgnored
+            part.delete();
+            //noinspection ResultOfMethodCallIgnored
+            out.delete();
+            return job.cancelled ? STATE_CANCELLED : STATE_ERROR;
+        } finally {
+            job.stage = "";
+        }
+    }
+
+    private static byte[] coverBytes(String vid, YtDirect.Info info) {
+        if (vid == null || vid.isEmpty()) return null;
+        String[] urls = {YtDirect.coverUrl(vid), YtDirect.coverFallbackUrl(vid), info == null ? null : info.coverUrl};
+        for (String u : urls) {
+            if (u == null || u.isEmpty()) continue;
+            try {
+                byte[] b = DmNet.getBytes(u, null, 8 * 1024 * 1024);
+                if (b != null && b.length > 200) return b;
+            } catch (Throwable th) {
+                DlHelper.noteError(th);
+            }
+        }
+        return null;
+    }
+
     // ------------------------------------------------------------------ format discovery
 
     public static List<Fmt> getFormats(String videoId) {
+        ArrayList<Fmt> out = new ArrayList<>();
+        if (videoId != null && videoId.length() >= 6) {
+            // 1. the direct way (no yt-dlp): the same clients YoutubeExplode / YoutubeToMP3 use
+            try {
+                YtDirect.Info info = YtDirect.resolve(videoId, true);
+                if (!info.audio.isEmpty()) {
+                    lastInfo = info;
+                    YtDirect.Stream best = info.pickAudio(false);
+                    YtDirect.Stream aac = info.pickAudio(true);
+                    long kbps = best == null ? 0 : (best.bitrate + 500) / 1000;
+                    out.add(new Fmt("MP3 · 192 кбит/с · с обложкой и названием" + (kbps > 0 ? " · источник " + kbps + " кбит/с" : ""),
+                            "track:" + videoId + ":mp3", 192000L, "mp3", KIND_AUDIO));
+                    if (aac != null && aac.aac()) {
+                        out.add(new Fmt("M4A · оригинальное качество без перекодирования (AAC, " + ((aac.bitrate + 500) / 1000) + " кбит/с)",
+                                "track:" + videoId + ":m4a", aac.bitrate, "m4a", KIND_AUDIO));
+                    }
+                    for (YtDirect.Stream s : info.audioOriginal()) {
+                        if (s == best || s == aac) continue;
+                        out.add(new Fmt("Исходный поток " + s.container.toUpperCase(Locale.US) + " · " + ((s.bitrate + 500) / 1000) + " кбит/с",
+                                s.url, s.bitrate, s.container, KIND_STREAM));
+                    }
+                    return out;
+                }
+            } catch (Throwable th) {
+                DlHelper.noteError(th);
+            }
+        }
+        // 2. fallbacks: the stream the page is playing, yt-dlp, Piped, Invidious
         List<Fmt> list = null;
         if (videoId != null && videoId.length() >= 6) {
             try {
@@ -635,7 +845,7 @@ public class DownloadService extends Service {
         return getFormats(videoId, false);
     }
 
-    /** Fallbacks when yt-dlp is unavailable: player stream, InnerTube clients, Piped, Invidious. */
+    /** Fallbacks when the direct clients are refused: player stream, InnerTube clients, Piped, Invidious. */
     static List<Fmt> getFormats(String videoId, boolean skipPlayerStream) {
         ArrayList<Fmt> out = new ArrayList<>();
         if (videoId == null || videoId.length() < 6) return out;
@@ -917,10 +1127,14 @@ public class DownloadService extends Service {
         long done = job.done;
         long total = job.total;
         int pct = percent(done, total);
-        b.setContentTitle(total > 0 ? "Скачивание · " + pct + "%" : "Скачивание…");
+        boolean converting = "convert".equals(job.stage);
+        b.setContentTitle(converting ? (total > 0 ? "Конвертация в MP3 · " + pct + "%" : "Конвертация в MP3…")
+                : total > 0 ? "Скачивание · " + pct + "%" : "Скачивание…");
         b.setContentText(job.name2 != null ? job.name2 : job.name);
         String sub;
-        if (total > 0) {
+        if (converting) {
+            sub = "Собираем MP3 с обложкой";
+        } else if (total > 0) {
             sub = "Осталось " + human(Math.max(0, total - done));
             long speed = speed(job);
             if (speed > 0) sub = sub + " · " + human(speed) + "/с";
@@ -932,7 +1146,7 @@ public class DownloadService extends Service {
         else b.setProgress(0, 0, true);
         b.setOngoing(true).setAutoCancel(false);
         b.addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Отменить", cancelPending(job)).build());
-        return buildSafe(b, "Скачивание", job.name);
+        return buildSafe(b, converting ? "Конвертация" : "Скачивание", job.name);
     }
 
     private static long speed(Job job) {

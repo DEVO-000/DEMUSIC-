@@ -133,6 +133,8 @@ def main():
     ok = True
     missing = set(orig_lib) - set(new_lib)
     extra = set(new_lib) - set(orig_lib)
+    # the pure-Java MP3 encoder travels with the app (net.sourceforge.lame); it is not a library change
+    extra = {e for e in extra if not e.startswith("Lnet/sourceforge/lame/")}
     print("library classes: original %d, new %d, missing %d, extra %d" % (len(orig_lib), len(new_lib), len(missing), len(extra)))
     for m in sorted(missing)[:20]:
         print("  MISSING", m)
