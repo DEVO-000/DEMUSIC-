@@ -38,7 +38,7 @@ import java.io.InputStream;
 import java.util.List;
 
 public class MainActivity extends Activity {
-    static final String VERSION = "2.9.3";
+    static final String VERSION = "2.9.4";
     static final int COLOR_DANGER = 0xFFE5484D;
     static final int COLOR_OK = 0xFF34C759;
     static final int COLOR_WARN = 0xFFF5A524;
@@ -194,8 +194,8 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Кнопка — меню. Удерживайте — скачать песню. Свайп сверху — обновить.", Toast.LENGTH_SHORT).show();
         }
         applyImmersive();
+        root.post(this::applyImmersive);
         root.postDelayed(() -> {
-            if (Build.VERSION.SDK_INT >= 30) applyImmersive();
             WebView w = web;
             if (w != null && (w.getUrl() == null || w.getUrl().startsWith("file:"))) loadHome();
         }, 900L);
@@ -220,19 +220,38 @@ public class MainActivity extends Activity {
         toast(now ? "Строка состояния скрыта" : "Строка состояния показана");
     }
 
-    /** Hides the phone's status bar (and the strip it leaves at the top) unless the user turned it back on. */
+    /**
+     * Full-screen mode: the app draws edge to edge (no black strips from the system bars), the
+     * navigation bar is always hidden; the status bar follows the user's choice (menu «Строка состояния»).
+     */
     void applyImmersive() {
-        boolean hide = immersiveWanted(this);
+        boolean hideStatus = immersiveWanted(this);
+        try {
+            getWindow().setStatusBarColor(0);
+            getWindow().setNavigationBarColor(0);
+        } catch (Throwable ignored) {
+        }
+        // draw into the camera cut-out area as well (otherwise a black strip stays above the page)
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                getWindow().setAttributes(lp);
+            } catch (Throwable th) {
+                DlHelper.noteError(th);
+            }
+        }
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 android.view.WindowInsetsController c = getWindow().getInsetsController();
                 if (c != null) {
-                    int bars = android.view.WindowInsets.Type.statusBars();
-                    if (hide) {
-                        c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                        c.hide(bars);
+                    c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    int nav = android.view.WindowInsets.Type.navigationBars();
+                    if (hideStatus) {
+                        c.hide(nav | android.view.WindowInsets.Type.statusBars());
                     } else {
-                        c.show(bars);
+                        c.hide(nav);
+                        c.show(android.view.WindowInsets.Type.statusBars());
                     }
                 }
             } catch (Throwable th) {
@@ -241,12 +260,21 @@ public class MainActivity extends Activity {
         } else if (Build.VERSION.SDK_INT >= 16) {
             try {
                 android.view.View d = getWindow().getDecorView();
-                int flags = android.view.View.SYSTEM_UI_FLAG_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
-                d.setSystemUiVisibility(hide ? flags : (d.getSystemUiVisibility() & ~flags));
+                int base = android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                d.setSystemUiVisibility(hideStatus ? base | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN : base);
             } catch (Throwable th) {
                 DlHelper.noteError(th);
             }
         }
+    }
+
+    /** Keeps the full-screen flags when the system brings bars back (dialogs, returning to the app). */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyImmersive();
     }
 
     private void dmReqStorage() {
@@ -299,7 +327,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (Build.VERSION.SDK_INT < 30) applyImmersive();
+        root.post(this::applyImmersive);
         Bypass.onAppResumed(this);
         AppUpdate.scheduleStartupCheck(this);
         applyVpnRoute(VpnUtil.isVpnActive(this), false);
@@ -470,6 +498,31 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void resolveResult(String reqId, String json) {
+            pageResolveResult(reqId, json);
+        }
+
+        @JavascriptInterface
+        public void dlStart(int jobId, long len) {
+            DownloadService.pageStart(jobId, len);
+        }
+
+        @JavascriptInterface
+        public void dlChunk(int jobId, int idx, String b64) {
+            try {
+                DownloadService.pageChunk(jobId, idx, Base64.decode(b64, 0));
+            } catch (Throwable th) {
+                DlHelper.noteError(th);
+                DownloadService.pageDone(jobId, false, "данные из страницы не читаются");
+            }
+        }
+
+        @JavascriptInterface
+        public void dlDone(int jobId, boolean ok, String err) {
+            DownloadService.pageDone(jobId, ok, err);
+        }
+
+        @JavascriptInterface
         public void mediaState(String json) {
             try {
                 JSONObject o = new JSONObject(json);
@@ -502,6 +555,87 @@ public class MainActivity extends Activity {
                 DlHelper.noteError(e);
             }
         }
+    }
+
+    // ------------------------------------------------------------------ page-side download support
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CountDownLatch> RESOLVE_LATCHES = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> RESOLVE_RESULTS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Streams of {@code videoId} as the page knows them (player response + captured URLs); null if the page has nothing. */
+    static org.json.JSONObject pageStreamsInfo(String videoId, long timeoutMs) {
+        MainActivity a = instance;
+        if (a == null || a.web == null || videoId == null) return null;
+        final String[] out = {null};
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        String js = "(window.__dmStreamsInfo ? __dmStreamsInfo(" + org.json.JSONObject.quote(videoId) + ") : null)";
+        a.runJsResult(js, (ValueCallback<String>) value -> {
+            out[0] = value;
+            latch.countDown();
+        });
+        try {
+            if (!latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        return jsonObjectFromString(out[0]);
+    }
+
+    /** Asks YouTube from inside the page (the site's client, the user's cookies); null on failure. */
+    static org.json.JSONObject pageResolve(String videoId, long timeoutMs) {
+        MainActivity a = instance;
+        if (a == null || a.web == null || videoId == null) return null;
+        String reqId = String.valueOf(System.nanoTime());
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        RESOLVE_LATCHES.put(reqId, latch);
+        try {
+            String js = "(window.__dmResolve ? __dmResolve(" + org.json.JSONObject.quote(reqId) + "," + org.json.JSONObject.quote(videoId)
+                    + ") : (window.DmNative && DmNative.resolveResult(" + org.json.JSONObject.quote(reqId) + ",'')))";
+            a.runJs(js);
+            try {
+                if (!latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) return null;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+            return jsonObjectFromString(RESOLVE_RESULTS.get(reqId));
+        } finally {
+            RESOLVE_LATCHES.remove(reqId);
+            RESOLVE_RESULTS.remove(reqId);
+        }
+    }
+
+    private static void pageResolveResult(String reqId, String json) {
+        if (reqId == null) return;
+        RESOLVE_RESULTS.put(reqId, json);
+        java.util.concurrent.CountDownLatch l = RESOLVE_LATCHES.get(reqId);
+        if (l != null) l.countDown();
+    }
+
+    /** evaluateJavascript returns a JSON literal; a JS string comes back quoted and escaped. */
+    static org.json.JSONObject jsonObjectFromString(String value) {
+        if (value == null || value.isEmpty() || "null".equals(value)) return null;
+        try {
+            Object v = new org.json.JSONTokener(value).nextValue();
+            String text = v instanceof String ? (String) v : String.valueOf(v);
+            if (text.isEmpty()) return null;
+            return new org.json.JSONObject(text);
+        } catch (Throwable th) {
+            DlHelper.noteError(th);
+            return null;
+        }
+    }
+
+    /** Starts a download inside the page (same network path and cookies as playback). */
+    static void pageFetchStart(int jobId, String url) {
+        MainActivity a = instance;
+        if (a == null || a.web == null) {
+            DownloadService.pageDone(jobId, false, "страница недоступна");
+            return;
+        }
+        a.runJs("(window.__dmFetchStream ? __dmFetchStream(" + jobId + "," + org.json.JSONObject.quote(url)
+                + ") : (window.DmNative && DmNative.dlDone(" + jobId + ",false,'страница не готова')))");
     }
 
     public void loadHome() {

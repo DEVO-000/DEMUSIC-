@@ -69,14 +69,13 @@ public final class MenuFx {
             boolean fromBottom = Boolean.TRUE.equals(FROM_BOTTOM.get(view));
             view.setPivotX(view.getWidth() / 2f);
             view.setPivotY(fromBottom ? view.getHeight() : 0f);
-            motionBlur(view, BLUR_CLOSE_MAX, 0f, 200L, 0L);
             float out = (fromBottom ? 1 : -1) * view.getResources().getDisplayMetrics().density * 24f;
             view.animate().scaleX(0.92f).scaleY(0.92f).alpha(0f).translationY(out).setDuration(200L).setInterpolator(CLOSE_EASE).withEndAction(() -> resetClosed(view)).start();
         }
         if (fab != null) {
-            motionBlur(fab, BLUR_FAB_CLOSE, 0f, 180L, 0L);
+            motionBlur(fab, BLUR_FAB_CLOSE, 0f, 140L, 0L);
             fab.animate().cancel();
-            fab.animate().rotation(0f).setDuration(220L).start();
+            fab.animate().rotation(0f).setDuration(180L).start();
         }
     }
 
@@ -97,12 +96,11 @@ public final class MenuFx {
         view.setScaleX(0.9f);
         view.setScaleY(0.9f);
         view.setTranslationY((fromBottom ? 1 : -1) * view.getResources().getDisplayMetrics().density * 28f);
-        view.animate().scaleX(1f).scaleY(1f).alpha(1f).translationY(0f).setDuration(420L).setInterpolator(OPEN_EASE).start();
-        motionBlur(view, BLUR_OPEN_MAX, 0f, 300L, 0L);
+        view.animate().scaleX(1f).scaleY(1f).alpha(1f).translationY(0f).setDuration(280L).setInterpolator(OPEN_EASE).start();
         if (fab != null) {
-            motionBlur(fab, BLUR_FAB_OPEN, 0f, 260L, 0L);
+            motionBlur(fab, BLUR_FAB_OPEN, 0f, 160L, 0L);
             fab.animate().cancel();
-            fab.animate().alpha(1f).rotation(90f).setDuration(350L).start();
+            fab.animate().alpha(1f).rotation(90f).setDuration(240L).start();
         }
     }
 
@@ -146,7 +144,16 @@ public final class MenuFx {
         view.setClickable(true);
         view.setFocusable(false);
         view.setVisibility(View.VISIBLE);
-        Runnable r = () -> startOpen(view, fab, fromBottom);
+        Runnable r = () -> {
+            if (view.getWidth() == 0 || view.getHeight() == 0) {
+                // not laid out yet (first open): wait one more frame so the pivot is right
+                Runnable again = () -> startOpen(view, fab, fromBottom);
+                PENDING_OPEN.put(view, again);
+                view.post(again);
+                return;
+            }
+            startOpen(view, fab, fromBottom);
+        };
         PENDING_OPEN.put(view, r);
         view.post(r);
     }

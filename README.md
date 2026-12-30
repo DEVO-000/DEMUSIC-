@@ -45,9 +45,9 @@ YoutubeExplode: InnerTube-клиенты VISIONOS → ANDROID, без yt-dlp и 
 BASE_APK=/path/DEMUSIC-2.9.1.apk \
 JDK=/path/to/jdk-17 BUILD_TOOLS=/path/to/build-tools ANDROID_JAR=/path/to/android.jar \
 CP_JARS=/path/lib1.jar:/path/lib2.jar \
-VERSION=2.9.3 VERSION_CODE=21 BASE_VERSION=2.9.1 \
+VERSION=2.9.4 VERSION_CODE=22 BASE_VERSION=2.9.1 \
 bash build.sh
-# результат: build/out/DEMUSIC-2.9.3.apk
+# результат: build/out/DEMUSIC-2.9.4.apk
 ```
 
 Тесты на JVM (без Android): `tests/DmNetTest.java` (сетевой клиент, нужны локальные HTTP/SOCKS5
@@ -62,7 +62,7 @@ APK подписан ключом из `keystore/demusic-release.jks`. **Клю�
 ## update.json
 
 ```json
-{ "versionCode": 21, "versionName": "2.9.3", "apkUrl": "...", "notesList": ["#Исправлено", "..."], "notes": "...", "sha256": "..." }
+{ "versionCode": 22, "versionName": "2.9.4", "apkUrl": "...", "notesList": ["#Исправлено", "..."], "notes": "...", "sha256": "..." }
 ```
 
 Приложение проверяет его при запуске (`raw.githubusercontent.com`), показывает окно обновлений
@@ -71,6 +71,13 @@ APK подписан ключом из `keystore/demusic-release.jks`. **Клю�
 
 ## История версий
 
+* **2.9.4** — скачивание идёт через саму страницу: ссылка на звук берётся у плеера (тот же поток, что
+  играет сейчас) или у сайта изнутри страницы (клиент сайта + cookies пользователя), файл тоже можно
+  забрать через страницу — тот же канал, что и воспроизведение; собственные InnerTube-клиенты и yt-dlp
+  остаются запасными путями. Если MP3 закодировать не удалось, сохраняется оригинальный звук. Заставка
+  короче (1,1 с). Окно больше не закрывается само при смене темы страницы, анимация легче (без размытия
+  окна). Полноэкранный режим: нижняя панель навигации всегда скрыта, верхняя чёрная полоса (вырез
+  камеры) убрана, строка состояния — по выбору пользователя.
 * **2.9.3** — скачивание без yt-dlp: ссылка на звук берётся у YouTube так же, как в YoutubeToMP3
   (клиенты VISIONOS/ANDROID, новый «посетитель» при отказе 403), файл сохраняется как **MP3 192 кбит/с
   с названием, исполнителем и обложкой** (декодер Android + Java-порт LAME) или M4A без перекодирования;

@@ -11,7 +11,7 @@ import androidx.core.view.ViewCompat;
 
 /* JADX INFO: loaded from: classes2.dex */
 public class SplashActivity extends Activity {
-    private static final long SPLASH_MS = 2600;
+    private static final long SPLASH_MS = 1100;
     private boolean gone = false;
     private WebView web;
 

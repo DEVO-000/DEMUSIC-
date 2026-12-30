@@ -66,6 +66,23 @@ final class YtDirect {
             qualityLabel = f.optString("qualityLabel", "");
         }
 
+        /** A stream described by the page (already a plain URL). */
+        Stream(int itag, String url, String container, long bitrate, long len) {
+            this.itag = itag;
+            this.url = url;
+            this.mime = "audio/" + container;
+            this.container = container;
+            this.audioCodec = "audio";
+            this.videoCodec = "";
+            this.bitrate = bitrate;
+            this.contentLength = len;
+            this.width = 0;
+            this.height = 0;
+            this.defaultLanguage = true;
+            this.languageCode = "";
+            this.qualityLabel = "";
+        }
+
         boolean audio() {
             return !audioCodec.isEmpty() && videoCodec.isEmpty();
         }

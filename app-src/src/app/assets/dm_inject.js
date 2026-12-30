@@ -501,4 +501,78 @@
     document.addEventListener('touchend', finish, { passive: true, capture: true });
     document.addEventListener('touchcancel', finish, { passive: true, capture: true });
   })();
+  // === 8) Page-side download help: the same network path and cookies as playback ===
+  (function () {
+    function dmFmt(f) { return { itag: f.itag || 0, url: f.url || '', mime: f.mimeType || '', bitrate: f.averageBitrate || f.bitrate || 0, len: f.contentLength || 0 }; }
+    function dmAudioOf(r) {
+      var out = [];
+      try {
+        var sd = r && r.streamingData, arr = (sd && sd.adaptiveFormats) || [];
+        for (var i = 0; i < arr.length; i++) { var f = arr[i]; if (f && f.url && (f.mimeType || '').indexOf('audio/') === 0) out.push(dmFmt(f)); }
+      } catch (_) {}
+      return out;
+    }
+    // Streams of the video that is (or was) loaded in the player, plus the URL captured from its requests.
+    window.__dmStreamsInfo = function (id) {
+      var o = { id: id, title: __dmTitle().slice(0, 120), artist: __dmArtist().slice(0, 80), audio: [], captured: '' };
+      try {
+        var p = document.querySelector('#movie_player, ytm-player #movie_player, ytm-player');
+        var r = p && p.getPlayerResponse ? p.getPlayerResponse() : null;
+        if (r && r.videoDetails && (!id || r.videoDetails.videoId === id)) {
+          o.audio = dmAudioOf(r);
+          if (!o.title && r.videoDetails.title) o.title = r.videoDetails.title;
+          if (!o.artist && r.videoDetails.author) o.artist = r.videoDetails.author;
+        }
+      } catch (_) {}
+      try {
+        var s = window.__dmStreams && window.__dmStreams[id];
+        if (s && s.a) {
+          o.captured = s.a;
+          var has = false;
+          for (var i = 0; i < o.audio.length; i++) if (o.audio[i].url === s.a) has = true;
+          if (!has) o.audio.push({ itag: 0, url: s.a, mime: 'audio/*', bitrate: 0, len: 0, captured: true });
+        }
+      } catch (_) {}
+      return JSON.stringify(o);
+    };
+    // Asks YouTube from inside the page (the site's own client, the user's cookies) for any video.
+    window.__dmResolve = function (reqId, videoId) {
+      try {
+        var cfg = window.ytcfg, ctx = cfg && cfg.get ? cfg.get('INNERTUBE_CONTEXT') : null, key = cfg && cfg.get ? cfg.get('INNERTUBE_API_KEY') : null, sts = cfg && cfg.get ? cfg.get('STS') : null;
+        if (!ctx || !key) { DmNative.resolveResult(reqId, ''); return; }
+        var body = { context: ctx, videoId: videoId, contentCheckOk: true, racyCheckOk: true };
+        if (sts) body.playbackContext = { contentPlaybackContext: { signatureTimestamp: sts } };
+        fetch('/youtubei/v1/player?key=' + key + '&prettyPrint=false', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            var o = { id: videoId, status: j.playabilityStatus && j.playabilityStatus.status, reason: j.playabilityStatus && j.playabilityStatus.reason,
+              title: j.videoDetails && j.videoDetails.title, artist: j.videoDetails && j.videoDetails.author, audio: dmAudioOf(j), captured: '' };
+            try { var s = window.__dmStreams && window.__dmStreams[videoId]; if (s && s.a) o.captured = s.a; } catch (_) {}
+            DmNative.resolveResult(reqId, JSON.stringify(o));
+          })
+          .catch(function () { DmNative.resolveResult(reqId, ''); });
+      } catch (_) { try { DmNative.resolveResult(reqId, ''); } catch (__) {} }
+    };
+    // Downloads a stream inside the page and hands the bytes to the app in 256 KB pieces.
+    window.__dmFetchStream = function (jobId, url) {
+      try {
+        fetch(url, { credentials: 'include' }).then(function (r) {
+          if (!r.ok) { DmNative.dlDone(jobId, false, 'HTTP ' + r.status); return; }
+          DmNative.dlStart(jobId, +(r.headers.get('Content-Length') || 0));
+          var reader = r.body.getReader(), buf = new Uint8Array(262144), n = 0, idx = 0;
+          function b64(u) { var s = ''; for (var i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, Math.min(u.length, i + 32768))); return btoa(s); }
+          function flush() { if (!n) return; DmNative.dlChunk(jobId, idx++, b64(buf.subarray(0, n))); n = 0; }
+          function pump() {
+            return reader.read().then(function (x) {
+              if (x.done) { flush(); DmNative.dlDone(jobId, true, ''); return; }
+              if (n + x.value.length > buf.length) { flush(); if (x.value.length > buf.length) buf = new Uint8Array(x.value.length); }
+              buf.set(x.value, n); n += x.value.length;
+              return pump();
+            }).catch(function (e) { DmNative.dlDone(jobId, false, String(e)); });
+          }
+          pump();
+        }).catch(function (e) { DmNative.dlDone(jobId, false, String(e)); });
+      } catch (e) { try { DmNative.dlDone(jobId, false, String(e)); } catch (__) {} }
+    };
+  })();
 })();

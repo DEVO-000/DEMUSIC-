@@ -19,6 +19,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -659,9 +660,171 @@ public class DownloadService extends Service {
         return new String[]{vid, fmt};
     }
 
-    static volatile YtDirect.Info lastInfo;
+    static volatile AudioSource lastPage;
 
-    /** Downloads the best audio stream directly (VISIONOS/ANDROID clients), then makes an MP3 (or keeps AAC as M4A). */
+    // ---- page-side download: the bytes arrive from the WebView through the bridge (same path as playback)
+
+    static final class PageDl {
+        final File part;
+        volatile boolean done;
+        volatile boolean ok;
+        volatile String err = "";
+        volatile long total = -1;
+        volatile long bytes;
+        volatile Runnable onChunk;
+
+        PageDl(File part) {
+            this.part = part;
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, PageDl> PAGE_DLS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static PageDl pageDl(int id, File part) {
+        PageDl d = new PageDl(part);
+        PAGE_DLS.put(id, d);
+        return d;
+    }
+
+    static void pageStart(int id, long len) {
+        PageDl d = PAGE_DLS.get(id);
+        if (d != null) d.total = len;
+    }
+
+    static void pageChunk(int id, int idx, byte[] b) {
+        PageDl d = PAGE_DLS.get(id);
+        if (d == null || b == null) return;
+        synchronized (d) {
+            if (d.done) return;
+            try (FileOutputStream fos = new FileOutputStream(d.part, true)) {
+                fos.write(b);
+            } catch (IOException e) {
+                d.ok = false;
+                d.err = "не удалось записать файл: " + e.getMessage();
+                d.done = true;
+                return;
+            }
+            d.bytes += b.length;
+            Runnable r = d.onChunk;
+            if (r != null) r.run();
+        }
+    }
+
+    static void pageDone(int id, boolean ok, String err) {
+        PageDl d = PAGE_DLS.get(id);
+        if (d != null) {
+            d.ok = ok;
+            d.err = err == null ? "" : err;
+            d.done = true;
+        }
+    }
+
+    /** Downloads {@code url} inside the page; blocks until the page reports completion. */
+    private boolean pageFetch(Job job, String url) throws Exception {
+        File part = job.part;
+        //noinspection ResultOfMethodCallIgnored
+        part.delete();
+        final PageDl d = pageDl(job.id, part);
+        d.onChunk = () -> {
+            job.done = d.bytes;
+            job.total = d.total;
+            notifyProgress(job);
+        };
+        try {
+            MainActivity.pageFetchStart(job.id, url);
+            long deadline = System.currentTimeMillis() + 20 * 60 * 1000L;
+            while (!d.done) {
+                if (job.cancelled) return false;
+                if (System.currentTimeMillis() > deadline) {
+                    job.error = "страница слишком долго отдаёт файл";
+                    return false;
+                }
+                Thread.sleep(120L);
+            }
+            if (!d.ok) throw new IOException(d.err);
+            return part.length() > 1000;
+        } finally {
+            PAGE_DLS.remove(job.id);
+        }
+    }
+
+    // ---- where the audio streams come from
+
+    /** Audio streams of a video known to the page (player / captured / site API) — the same ones playback uses. */
+    static final class AudioSource {
+        final List<YtDirect.Stream> audio = new ArrayList<>();
+        String captured = "";
+        String title = "";
+        String artist = "";
+        boolean page;
+        String videoId = "";
+    }
+
+    private static AudioSource pageSource(String vid, boolean currentOnly) {
+        if (vid == null || vid.isEmpty()) return null;
+        org.json.JSONObject o = null;
+        try {
+            o = MainActivity.pageStreamsInfo(vid, 2500L);
+            boolean empty = o == null || (o.optJSONArray("audio") == null && o.optString("captured", "").isEmpty());
+            if (empty && !currentOnly) o = MainActivity.pageResolve(vid, 12000L);
+        } catch (Throwable th) {
+            DlHelper.noteError(th);
+        }
+        if (o == null) return null;
+        AudioSource src = new AudioSource();
+        src.page = true;
+        src.title = o.optString("title", "");
+        src.artist = o.optString("artist", "");
+        src.captured = o.optString("captured", "");
+        JSONArray arr = o.optJSONArray("audio");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject f = arr.optJSONObject(i);
+                if (f == null) continue;
+                String url = f.optString("url", "");
+                if (url.isEmpty()) continue;
+                boolean aac = f.optString("mime", "").contains("mp4");
+                src.audio.add(new YtDirect.Stream(f.optInt("itag", 0), url, aac ? "m4a" : "webm", f.optLong("bitrate", 0L), f.optLong("len", 0L)));
+            }
+        }
+        return src;
+    }
+
+    /** Page (current video) -> site API from the page -> native InnerTube clients. */
+    private static AudioSource acquire(String vid, boolean allowPage) throws Exception {
+        AudioSource src = allowPage ? pageSource(vid, false) : null;
+        if (src != null && (!src.audio.isEmpty() || !src.captured.isEmpty())) return src;
+        YtDirect.Info info = YtDirect.resolve(vid, true);
+        AudioSource n = new AudioSource();
+        n.audio.addAll(info.audio);
+        n.title = info.title;
+        n.artist = info.author;
+        return n;
+    }
+
+    private static YtDirect.Stream pick(AudioSource src, boolean mp3) {
+        YtDirect.Stream bestAac = null, bestAny = null, captured = null;
+        for (YtDirect.Stream s : src.audio) {
+            if (s.itag == 0) captured = s;
+            else if (s.aac()) { if (bestAac == null || s.bitrate > bestAac.bitrate) bestAac = s; }
+            else if (bestAny == null || s.bitrate > bestAny.bitrate) bestAny = s;
+        }
+        if (captured == null && !src.captured.isEmpty()) captured = new YtDirect.Stream(0, src.captured, src.captured.contains("mime=audio%2Fmp4") ? "m4a" : "webm", 0L, 0L);
+        if (mp3) return bestAac != null ? bestAac : bestAny != null ? bestAny : captured;
+        if (bestAac != null) return bestAac;
+        return captured != null && captured.aac() ? captured : null;
+    }
+
+    private static String describe(Throwable th) {
+        return th == null ? "" : th.getMessage() == null ? th.toString() : th.getMessage();
+    }
+
+    /**
+     * Downloads the song's audio and makes an MP3 (or keeps AAC as M4A). The stream comes from the page
+     * itself when possible (the same URL the player plays — it cannot be refused), otherwise from the
+     * InnerTube clients; the bytes travel through the app's HTTP client or, if that is refused, through
+     * the page. If MP3 encoding fails, the original sound is saved instead of nothing.
+     */
     private int downloadTrack(Job job) {
         String[] tp = trackParts(job.url);
         String vid = tp[0];
@@ -673,107 +836,145 @@ public class DownloadService extends Service {
         File out = new File(dir, "track." + job.id + (mp3 ? ".mp3" : ".m4a"));
         job.part2 = out;
         try {
-            // the stream URL may be refused (HTTP 403) for a visitor YouTube does not like: start over as a new one, up to 4 times
+            AudioSource src = null;
             YtDirect.Stream stream = null;
-            YtDirect.Info info = null;
-            for (int attempt = 1; stream == null && attempt <= 4; attempt++) {
+            String lastErr = "";
+            boolean complete = false;
+            for (int attempt = 1; !complete && attempt <= 3; attempt++) {
                 if (job.cancelled) return STATE_CANCELLED;
+                // 1. where is the sound?
+                src = null;
                 try {
-                    if (attempt == 1 && lastInfo != null && vid.equals(lastInfo.videoId)) info = lastInfo;
-                    else info = YtDirect.resolve(vid, attempt <= 2);
-                    stream = info.pickAudio(!mp3);
-                    if (stream == null && mp3) stream = info.pickAudio(true);
+                    if (attempt == 1 && lastPage != null && vid.equals(lastPage.videoId)) {
+                        src = lastPage;                       // the download window just fetched it
+                    } else {
+                        src = acquire(vid, true);
+                    }
                 } catch (Throwable th) {
                     DlHelper.noteError(th);
-                    job.error = th.getMessage() == null ? th.toString() : th.getMessage();
-                    if (th instanceof YtDirect.Unplayable) {
-                        return STATE_ERROR;       // not playable at all: no point in retrying
-                    }
-                    try {
-                        YtDirect.visitor(true);
-                    } catch (Throwable ignored) {
-                    }
+                    lastErr = describe(th);
                 }
-            }
-            if (stream == null) {
-                job.error = "YouTube не дал ссылку на звук" + (job.error == null ? "" : " (" + job.error + ")");
-                return STATE_ERROR;
-            }
-            if (!vid.isEmpty()) {
-                if ((job.title == null || job.title.isEmpty()) && !info.title.isEmpty()) job.title = info.title;
-                if ((job.artist == null || job.artist.isEmpty()) && !info.author.isEmpty()) job.artist = info.author;
-            }
-            String ext = mp3 ? "mp3" : "m4a";
-            job.name2 = fileName(job.artist, job.title, vid, ext);
-            long total = stream.contentLength > 0 ? stream.contentLength : -1L;
-            boolean complete = false;
-            for (int attempt = 1; !complete && attempt <= 4; attempt++) {
-                if (job.cancelled) return STATE_CANCELLED;
-                try {
-                    final long expected = total;
-                    complete = DmNet.download(stream.url, part, YtDirect.streamHeaders(), () -> job.cancelled, (done, tot) -> {
-                        job.done = done;
-                        job.total = tot > 0 ? tot : expected;
-                        notifyProgress(job);
-                    }, 5);
-                    break;
-                } catch (DmNet.HttpException e) {
-                    if (e.code != 403 && e.code != 404 && e.code != 410) {
-                        job.error = "HTTP " + e.code;
-                        return STATE_ERROR;
-                    }
-                    DlHelper.noteError(e);
-                    job.error = "сервер отклонил ссылку (HTTP " + e.code + ") — пробую заново (" + attempt + "/4)";
-                    //noinspection ResultOfMethodCallIgnored
-                    part.delete();
-                    job.done = 0;
-                    job.total = -1;
-                    if (job.cancelled) return STATE_CANCELLED;
+                if (src == null) {
                     try {
-                        info = YtDirect.resolve(vid, true);
-                        YtDirect.Stream again = info.pickAudio(!mp3);
-                        if (again == null && mp3) again = info.pickAudio(true);
-                        if (again != null) {
-                            stream = again;
-                            total = stream.contentLength > 0 ? stream.contentLength : -1L;
-                        }
+                        src = acquire(vid, false);
                     } catch (Throwable th) {
                         DlHelper.noteError(th);
+                        lastErr = describe(th);
+                        if (th instanceof YtDirect.Unplayable) {
+                            job.error = "YouTube не отдаёт эту песню: " + describe(th);
+                            return STATE_ERROR;
+                        }
                     }
+                }
+                if (src == null) continue;
+                stream = pick(src, mp3);
+                if (stream == null) {
+                    if (!mp3) { job.error = "У этой песни нет звука в формате AAC — скачайте MP3"; return STATE_ERROR; }
+                    lastErr = "нет звукового потока";
+                    continue;
+                }
+                if ((job.title == null || job.title.isEmpty()) && !src.title.isEmpty()) job.title = src.title;
+                if ((job.artist == null || job.artist.isEmpty()) && !src.artist.isEmpty()) job.artist = src.artist;
+                job.name2 = fileName(job.artist, job.title, vid, mp3 ? "mp3" : "m4a");
+                // 2. get the bytes: the page first when it is the source, otherwise the app's client
+                boolean viaPageFirst = src.page;
+                for (int route = 0; route < 2 && !complete; route++) {
+                    boolean usePage = viaPageFirst ? route == 0 : route == 1;
+                    if (job.cancelled) return STATE_CANCELLED;
+                    try {
+                        if (usePage) {
+                            complete = pageFetch(job, stream.url);
+                            if (!complete) lastErr = job.error == null ? "страница не отдала файл" : job.error;
+                        } else {
+                            final long expected = stream.contentLength > 0 ? stream.contentLength : -1L;
+                            complete = DmNet.download(stream.url, part, YtDirect.streamHeaders(), () -> job.cancelled, (done, total) -> {
+                                job.done = done;
+                                job.total = total > 0 ? total : expected;
+                                notifyProgress(job);
+                            }, 4);
+                        }
+                    } catch (DmNet.HttpException e) {
+                        DlHelper.noteError(e);
+                        lastErr = "HTTP " + e.code;
+                        //noinspection ResultOfMethodCallIgnored
+                        part.delete();
+                        job.done = 0;
+                        job.total = -1;
+                    } catch (Exception e) {
+                        DlHelper.noteError(e);
+                        lastErr = describe(e);
+                        //noinspection ResultOfMethodCallIgnored
+                        part.delete();
+                        job.done = 0;
+                        job.total = -1;
+                    }
+                }
+                if (!complete && attempt < 3) {
+                    job.error = "пробую другой способ (" + (attempt + 1) + "/3): " + lastErr;
+                    notifyProgress(job);
                 }
             }
             if (!complete || job.cancelled) {
                 //noinspection ResultOfMethodCallIgnored
                 part.delete();
+                job.error = job.cancelled ? null : "Не удалось скачать звук: " + lastErr;
                 return job.cancelled ? STATE_CANCELLED : STATE_ERROR;
             }
+            // 3. MP3 with tags; if the encoder fails, keep the original sound instead of nothing
             job.error = null;
+            File result = out;
+            boolean raw = false;
             if (mp3) {
                 job.stage = "convert";
                 job.startedAt = System.currentTimeMillis();
                 job.total = part.length() * 1000L;
-                byte[] cover = coverBytes(vid, info);
+                byte[] cover = null;
+                try {
+                    cover = coverBytes(vid);
+                } catch (Throwable th) {
+                    DlHelper.noteError(th);
+                }
                 notifyProgress(job);
-                AudioConvert.Result r = AudioConvert.toMp3(part, out, job.title, job.artist, cover, 192, fraction -> {
-                    job.done = (long) (fraction * job.total);
-                    notifyProgress(job);
-                }, () -> job.cancelled);
-                //noinspection ResultOfMethodCallIgnored
-                part.delete();
-                job.part = null;
-                job.result = r.file;
+                try {
+                    AudioConvert.toMp3(part, out, job.title, job.artist, cover, 192, fraction -> {
+                        job.done = (long) (fraction * job.total);
+                        notifyProgress(job);
+                    }, () -> job.cancelled);
+                } catch (Throwable th) {
+                    DlHelper.noteError(th);
+                    if (job.cancelled) return STATE_CANCELLED;
+                    //noinspection ResultOfMethodCallIgnored
+                    out.delete();
+                    raw = true;
+                }
             } else {
                 AudioConvert.copy(part, out);
+            }
+            if (raw) {
+                String ext = stream.aac() ? "m4a" : "webm";
+                File rawOut = new File(dir, "track." + job.id + "." + ext);
+                if (!part.renameTo(rawOut)) AudioConvert.copy(part, rawOut);
+                result = rawOut;
+                int dot = job.name2.lastIndexOf('.');
+                job.name2 = (dot > 0 ? job.name2.substring(0, dot) : job.name2) + "." + ext;
+                job.error = null;
+            }
+            if (job.cancelled) {
                 //noinspection ResultOfMethodCallIgnored
-                part.delete();
-                job.part = null;
-                job.result = out;
+                result.delete();
+                return STATE_CANCELLED;
             }
             job.stage = "";
-            int saved = saveFile(job.name2, out);
+            job.done = job.total;
+            int saved = saveFile(job.name2, result);
             //noinspection ResultOfMethodCallIgnored
-            out.delete();
-            job.error = saved == 1 ? null : DlHelper.lastErrorText();
+            result.delete();
+            //noinspection ResultOfMethodCallIgnored
+            part.delete();
+            job.part = null;
+            job.part2 = null;
+            job.result = null;
+            job.error = saved == 1 ? null : (DlHelper.lastErrorText() == null || DlHelper.lastErrorText().isEmpty() ? "не удалось сохранить в Music/DEMUSIC+" : DlHelper.lastErrorText());
             return saved == 1 ? STATE_DONE : STATE_ERROR;
         } catch (Throwable th) {
             DlHelper.noteError(th);
@@ -788,9 +989,13 @@ public class DownloadService extends Service {
         }
     }
 
-    private static byte[] coverBytes(String vid, YtDirect.Info info) {
+    private static AudioSource unusedPageSourceFromCache() {
+        return null;
+    }
+
+    private static byte[] coverBytes(String vid) {
         if (vid == null || vid.isEmpty()) return null;
-        String[] urls = {YtDirect.coverUrl(vid), YtDirect.coverFallbackUrl(vid), info == null ? null : info.coverUrl};
+        String[] urls = {YtDirect.coverUrl(vid), YtDirect.coverFallbackUrl(vid)};
         for (String u : urls) {
             if (u == null || u.isEmpty()) continue;
             try {
@@ -808,34 +1013,46 @@ public class DownloadService extends Service {
     public static List<Fmt> getFormats(String videoId) {
         ArrayList<Fmt> out = new ArrayList<>();
         if (videoId != null && videoId.length() >= 6) {
-            // 1. the direct way (no yt-dlp): the same clients YoutubeExplode / YoutubeToMP3 use
+            // 1. the page itself: the streams the player is playing right now (no request can be refused)
+            AudioSource page = null;
             try {
-                YtDirect.Info info = YtDirect.resolve(videoId, true);
-                if (!info.audio.isEmpty()) {
-                    lastInfo = info;
-                    YtDirect.Stream best = info.pickAudio(false);
-                    YtDirect.Stream aac = info.pickAudio(true);
-                    long kbps = best == null ? 0 : (best.bitrate + 500) / 1000;
-                    out.add(new Fmt("MP3 · 192 кбит/с · с обложкой и названием" + (kbps > 0 ? " · источник " + kbps + " кбит/с" : ""),
-                            "track:" + videoId + ":mp3", 192000L, "mp3", KIND_AUDIO));
-                    if (aac != null && aac.aac()) {
-                        out.add(new Fmt("M4A · оригинальное качество без перекодирования (AAC, " + ((aac.bitrate + 500) / 1000) + " кбит/с)",
-                                "track:" + videoId + ":m4a", aac.bitrate, "m4a", KIND_AUDIO));
-                    }
-                    for (YtDirect.Stream s : info.audioOriginal()) {
-                        if (s == best || s == aac) continue;
-                        out.add(new Fmt("Исходный поток " + s.container.toUpperCase(Locale.US) + " · " + ((s.bitrate + 500) / 1000) + " кбит/с",
-                                s.url, s.bitrate, s.container, KIND_STREAM));
-                    }
-                    return out;
-                }
+                page = pageSource(videoId, false);
             } catch (Throwable th) {
                 DlHelper.noteError(th);
             }
-        }
-        // 2. fallbacks: the stream the page is playing, yt-dlp, Piped, Invidious
-        List<Fmt> list = null;
-        if (videoId != null && videoId.length() >= 6) {
+            if (page == null || (page.audio.isEmpty() && page.captured.isEmpty())) page = null;
+            // 2. the native InnerTube clients (the YoutubeExplode / YoutubeToMP3 recipe)
+            YtDirect.Info info = null;
+            if (page == null) {
+                try {
+                    info = YtDirect.resolve(videoId, true);
+                } catch (Throwable th) {
+                    DlHelper.noteError(th);
+                }
+            }
+            AudioSource src = page;
+            if (src == null && info != null && !info.audio.isEmpty()) {
+                src = new AudioSource();
+                src.audio.addAll(info.audio);
+                src.title = info.title;
+                src.artist = info.author;
+            }
+            if (src != null) {
+                src.videoId = videoId;
+                lastPage = src;
+                YtDirect.Stream best = pick(src, true);
+                YtDirect.Stream aac = pick(src, false);
+                long kbps = best == null ? 0 : (best.bitrate + 500) / 1000;
+                out.add(new Fmt("MP3 · 192 кбит/с · с обложкой и названием" + (kbps > 0 ? " · источник " + kbps + " кбит/с" : ""),
+                        "track:" + videoId + ":mp3", 192000L, "mp3", KIND_AUDIO));
+                if (aac != null) {
+                    out.add(new Fmt("M4A · оригинальное качество без перекодирования" + (aac.bitrate > 0 ? " (AAC, " + ((aac.bitrate + 500) / 1000) + " кбит/с)" : ""),
+                            "track:" + videoId + ":m4a", aac.bitrate, "m4a", KIND_AUDIO));
+                }
+                return out;
+            }
+            // 3. fallbacks: yt-dlp, then the stream the page is playing / Piped / Invidious
+            List<Fmt> list = null;
             try {
                 list = YtEngine.formats(videoId);
             } catch (Throwable ignored) {

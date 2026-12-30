@@ -283,11 +283,11 @@ public final class DmWindow {
         relayoutOpen();
     }
 
+    /** The page switched light/dark while a window is open: keep the window, it only re-styles on the next open. */
     public void onThemeChanged() {
         AnchorWrap w = openWrap;
         if (w == null || w.getVisibility() != View.VISIBLE) return;
-        hideKeyboard();
-        close();
+        if (menuCard != null) restyle(menuCard, 28);
     }
 
     public void onLikeChanged() {
