@@ -1,0 +1,9 @@
+# Signing key — never commit (see README "Подпись")
+keystore/*.jks
+keystore/*.properties
+# Build outputs
+build/work/
+build/out/
+build_log.txt
+build_trace.txt
+*.apk
