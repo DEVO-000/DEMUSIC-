@@ -497,7 +497,6 @@ public final class DmWindow {
             });
         }
         addMenuRow(menuCard, "Проверить обновления", AppUpdate.menuSubtitle(activity), new MenuActions.UpdateCheck(this, activity));
-        addMenuRow(menuCard, "Журнал ошибок", DlHelper.crashLogSummary(activity), new MenuActions.CrashLog(this, activity));
         addMenuRow(menuCard, "О приложении", "Версия " + MainActivity.VERSION, this::showAbout);
         LinearLayout seekRow = new LinearLayout(activity);
         seekRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -779,6 +778,10 @@ public final class DmWindow {
         ProgressBar pb = new ProgressBar(activity);
         dlProgress = pb;
         pb.setIndeterminate(true);
+        try {
+            pb.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(COLOR_BRAND));
+        } catch (Throwable ignored) {
+        }
         LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(-2, -2);
         pbLp.gravity = Gravity.CENTER_HORIZONTAL;
         pbLp.topMargin = dp(10);
@@ -788,7 +791,7 @@ public final class DmWindow {
         btns.setOrientation(LinearLayout.VERTICAL);
         btns.setVisibility(View.GONE);
         downloadCard.addView(btns, padParams(0, 4, 0, 0));
-        TextView dlBtn = pillButton("Скачать", p.getInk(), p.getOnInk(), this::onDownloadPressed);
+        TextView dlBtn = pillButton("Скачать", p.getCard(), p.getInk(), this::onDownloadPressed);
         btns.addView(dlBtn, new LinearLayout.LayoutParams(-1, -2));
         TextView rep = pillButton("Скопировать отчёт", p.getCard(), p.getInk(), null);
         reportBtn = rep;

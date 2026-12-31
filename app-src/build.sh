@@ -27,6 +27,7 @@ VERSION="${VERSION:-2.9.2}"
 VERSION_CODE="${VERSION_CODE:-20}"
 BASE_VERSION="${BASE_VERSION:-2.9.1}"
 KS_PROPS="${KS_PROPS:-$HERE/keystore/demusic-release.properties}"
+YTDLP="${YTDLP:-}"            # optional: path to a newer yt-dlp zipapp
 KS_FILE="${KS_FILE:-$HERE/keystore/demusic-release.jks}"
 OUT="${OUT:-$HERE/build/out}"
 
@@ -74,6 +75,13 @@ cp "$WORK/base/AndroidManifest.xml" "$WORK/AndroidManifest.xml"
 python3 "$HERE/build/patch_manifest.py" "$WORK/AndroidManifest.xml" "$BASE_VERSION" "$VERSION" "$VERSION_CODE"
 python3 "$HERE/build/pack_apk.py" "$BASE_APK" "$WORK/unsigned.apk" "$WORK" \
   "$WORK/lib/app/classes.dex" $LIB_DEX -- "$HERE/src/app/assets"
+
+if [ -n "$YTDLP" ]; then
+  # the newest yt-dlp zipapp replaces the 2025 one from the base APK
+  mkdir -p "$WORK/ytdlp/res/raw"
+  cp "$YTDLP" "$WORK/ytdlp/res/raw/ytdlp"
+  ( cd "$WORK/ytdlp" && zip -q -X "$WORK/unsigned.apk" res/raw/ytdlp ) && echo "yt-dlp: $(python3 -c "import zipfile,sys;print(zipfile.ZipFile(sys.argv[1]).read('yt_dlp/version.py').decode().split(chr(39))[1])" "$YTDLP")"
+fi
 
 echo "== 6/7 zipalign"
 "$ZIPALIGN" -f -p 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"

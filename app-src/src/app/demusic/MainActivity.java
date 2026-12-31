@@ -40,7 +40,7 @@ import java.io.InputStream;
 import java.util.List;
 
 public class MainActivity extends Activity {
-    static final String VERSION = "2.9.7";
+    static final String VERSION = "2.9.8";
     static final int COLOR_DANGER = 0xFFE5484D;
     static final int COLOR_OK = 0xFF34C759;
     static final int COLOR_WARN = 0xFFF5A524;
@@ -62,7 +62,8 @@ public class MainActivity extends Activity {
     LiquidGlassFab fab;
     private WebChromeClient.CustomViewCallback fullCallback;
     private View fullView;
-    private View placeholder;
+    private long pageLoadedAt = 0;
+    private boolean pageBroken = false;
     FrameLayout root;
     WebView web;
     DmWindow win;
@@ -200,70 +201,45 @@ public class MainActivity extends Activity {
         }
         applyImmersive();
         root.post(this::applyImmersive);
-        // The home page loads once, when the connection is ready (no intermediate page first);
-        // if the engine is not ready in 8 seconds, load anyway.
-        root.postDelayed(() -> {
-            WebView w = web;
-            if (w != null && (w.getUrl() == null || w.getUrl().startsWith("file:"))) loadHome();
-        }, 8000L);
+        loadHome();          // the site opens immediately, the engine prepares in the background
         DmApp.set(this);
         YtEngine.initAsync(this);
     }
 
     // ------------------------------------------------------------------ start-up placeholder and window insets
 
-    /** Logo on black while the home page is being prepared; fades out as soon as the page starts drawing. */
+    /**
+     * No start-up screen: the YouTube Music site opens at once and everything else loads behind it.
+     * Only the WebView colour is matched to the page theme of the last session so there is no flash.
+     */
     private void buildPlaceholder() {
-        // the page theme of the last session decides the WebView colour until the page paints
         try {
             isDark = getSharedPreferences("dm", 0).getBoolean("page_dark", isDark);
         } catch (Throwable ignored) {
         }
         WebView w0 = web;
         if (w0 != null) w0.setBackgroundColor(isDark ? 0xFF111111 : 0xFFFFFFFF);
-        try {
-            FrameLayout ph = new FrameLayout(this);
-            ph.setBackgroundColor(0xFF000000);
-            ImageView logo = new ImageView(this);
-            logo.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            try (InputStream in = getAssets().open("logo_dark.jpg")) {
-                Bitmap b = BitmapFactory.decodeStream(in);
-                if (b != null) logo.setImageBitmap(b);
-            } catch (Throwable ignored) {
-            }
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(150), dp(150), Gravity.CENTER);
-            ph.addView(logo, lp);
-            TextView hint = new TextView(this);
-            hint.setText("Подключаемся…");
-            hint.setTextColor(0xFF9B9B9B);
-            hint.setTextSize(14f);
-            FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL);
-            hl.topMargin = dp(300);
-            ph.addView(hint, hl);
-            root.addView(ph, new FrameLayout.LayoutParams(-1, -1));
-            placeholder = ph;
-        } catch (Throwable th) {
-            DlHelper.noteError(th);
-        }
     }
 
     private void hidePlaceholder() {
-        final View ph = placeholder;
-        if (ph == null || ph.getVisibility() != View.VISIBLE) return;
-        placeholder = null;
-        runOnUiThread(() -> {
-            try {
-                ph.animate().alpha(0f).setDuration(160L).withEndAction(() -> ph.setVisibility(View.GONE)).start();
-            } catch (Throwable ignored) {
-                ph.setVisibility(View.GONE);
-            }
-        });
     }
 
     /**
      * Edge-to-edge: the window itself pads for the status bar (when it is shown) and for the keyboard,
      * so no system bar leaves a black strip; the page draws under everything else.
      */
+    /** The page loaded by itself recently and without errors — a reload through the proxy would only flash. */
+    private boolean pageHealthy() {
+        try {
+            WebView w = web;
+            if (w == null || w.getUrl() == null || !w.getUrl().startsWith(MUSIC_HOME)) return false;
+            long t = pageLoadedAt;
+            return t > 0 && !pageBroken && System.currentTimeMillis() - t < 12000L;
+        } catch (Throwable th) {
+            return false;
+        }
+    }
+
     private void setupInsets() {
         if (Build.VERSION.SDK_INT < 30) return;
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -475,7 +451,8 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                hidePlaceholder();
+                pageLoadedAt = System.currentTimeMillis();
+                pageBroken = false;
                 failAttempts = 0;
                 WebReload.onLoaded();
                 if (injectJs.isEmpty()) return;
@@ -486,7 +463,10 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
                 super.onReceivedError(view, req, err);
-                if (req.isForMainFrame()) onMainFrameError();
+                if (req.isForMainFrame()) {
+                    pageBroken = true;
+                    onMainFrameError();
+                }
             }
         });
         w.addJavascriptInterface(new Bridge(), "DmNative");
@@ -511,11 +491,6 @@ public class MainActivity extends Activity {
     }
 
     private final class DmChrome extends WebChromeClient {
-        @Override
-        public void onProgressChanged(WebView view, int progress) {
-            if (progress >= 5) hidePlaceholder();
-        }
-
         @Override
         public void onShowCustomView(View view, CustomViewCallback callback) {
             if (fullView == null) {
@@ -1062,6 +1037,7 @@ public class MainActivity extends Activity {
                 }
             }
             Bypass.applyProxy(() -> {
+                if (pageHealthy()) return;      // the site is already up: don't flash a reload
                 if (load) loadHome();
                 else reload();
             });

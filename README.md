@@ -42,12 +42,13 @@ YoutubeExplode: InnerTube-клиенты VISIONOS → ANDROID, без yt-dlp и 
 * `keystore/demusic-release.jks` + `keystore/demusic-release.properties` (см. ниже)
 
 ```bash
+YTDLP=ytdlp/yt-dlp   # новейший zipapp yt-dlp
 BASE_APK=/path/DEMUSIC-2.9.1.apk \
 JDK=/path/to/jdk-17 BUILD_TOOLS=/path/to/build-tools ANDROID_JAR=/path/to/android.jar \
 CP_JARS=/path/lib1.jar:/path/lib2.jar \
-VERSION=2.9.7 VERSION_CODE=25 BASE_VERSION=2.9.1 \
+VERSION=2.9.8 VERSION_CODE=26 BASE_VERSION=2.9.1 \
 bash build.sh
-# результат: build/out/DEMUSIC-2.9.7.apk
+# результат: build/out/DEMUSIC-2.9.8.apk
 ```
 
 Тесты на JVM (без Android): `tests/DmNetTest.java` (сетевой клиент, нужны локальные HTTP/SOCKS5
@@ -62,7 +63,7 @@ APK подписан ключом из `keystore/demusic-release.jks`. **Клю�
 ## update.json
 
 ```json
-{ "versionCode": 25, "versionName": "2.9.7", "apkUrl": "...", "notesList": ["#Исправлено", "..."], "notes": "...", "sha256": "..." }
+{ "versionCode": 26, "versionName": "2.9.8", "apkUrl": "...", "notesList": ["#Исправлено", "..."], "notes": "...", "sha256": "..." }
 ```
 
 Приложение проверяет его при запуске (`raw.githubusercontent.com`), показывает окно обновлений
@@ -71,6 +72,12 @@ APK подписан ключом из `keystore/demusic-release.jks`. **Клю�
 
 ## История версий
 
+* **2.9.8** — в APK зашит новейший yt-dlp (2026.12.12 вместо годовалого 2025.09.26 — Seal исправляла
+  свои сбои именно обновлением yt-dlp), и приложение само заменяет уже распакованный движок, когда
+  версия в APK новее. yt-dlp получает cookies YouTube из WebView («подтвердите, что вы не бот» лечится
+  входом). Из меню убран «Журнал ошибок». Стартовый экран убран совсем: сайт YouTube Music открывается
+  сразу, обход блокировок готовится в фоне и не перезагружает страницу, если она уже загрузилась.
+  Окно скачивания — цвета и кнопки меню (кнопка «Скачать» как остальные, индикатор — фирменного цвета).
 * **2.9.7** — окно скачивания показывает два основных способа сразу (дальнейшие варианты добавляются,
   когда найдутся); рецепт yt-dlp идёт сначала напрямую, как в скрипте владельца, затем через обход;
   движение yt-dlp видно в окне и попадает в отчёт; распаковка ffmpeg при старте убрана. Стартовый экран

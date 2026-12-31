@@ -60,6 +60,7 @@ public final class YtEngine {
     }
 
     static synchronized boolean ensureInit(Context context) {
+        refreshYtdlp(context);
         if (ready) return true;
         if (failed) return false;
         if (!INITING.compareAndSet(false, true)) {
@@ -126,6 +127,84 @@ public final class YtEngine {
         } catch (Throwable th) {
             DlHelper.noteError(th);
         }
+    }
+
+    /**
+     * The bundled yt-dlp (2025.09) is a year old and YouTube has changed since; the newest one must
+     * replace the already-extracted copy after an app update (the library only copies when missing).
+     */
+    static void refreshYtdlp(Context context) {
+        try {
+            String bundled = rawZipVersion(context);
+            if (bundled == null) return;
+            File dir = ytdlpRoot(context);
+            if (dir == null) return;
+            File binary = new File(dir, "yt-dlp");
+            String current = zipVersion(binary);
+            if (bundled.equals(current)) return;
+            try (InputStream in = context.getResources().openRawResource(com.yausername.youtubedl_android.R.raw.ytdlp)) {
+                java.io.FileOutputStream fos = new java.io.FileOutputStream(binary);
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) >= 0) fos.write(buf, 0, n);
+                fos.close();
+            }
+            //noinspection ResultOfMethodCallIgnored
+            binary.setExecutable(true);
+            failed = false;          // a stale engine may have failed before; the new one deserves a retry
+        } catch (Throwable th) {
+            DlHelper.noteError(th);
+        }
+    }
+
+    /** Version inside a yt-dlp zipapp file, e.g. "2026.12.12"; null when unreadable. */
+    static String zipVersion(File zipapp) {
+        if (zipapp == null || !zipapp.isFile()) return null;
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(zipapp)) {
+            java.util.zip.ZipEntry e = z.getEntry("yt_dlp/version.py");
+            if (e == null) return null;
+            return versionFrom(new String(readAll(z.getInputStream(e)), java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Throwable th) {
+            return null;
+        }
+    }
+
+    private static String rawZipVersion(Context context) {
+        try (InputStream in = context.getResources().openRawResource(com.yausername.youtubedl_android.R.raw.ytdlp)) {
+            // read enough of the zip to find yt_dlp/version.py is impossible from a stream: use the version file marker
+            byte[] head = new byte[4096];
+            String ver = null;
+            java.io.ByteArrayOutputStream all = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) >= 0) all.write(buf, 0, n);
+            try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(all.toByteArray()))) {
+                java.util.zip.ZipEntry e;
+                while ((e = z.getNextEntry()) != null) {
+                    if ("yt_dlp/version.py".equals(e.getName())) {
+                        ver = versionFrom(new String(readAll(z), java.nio.charset.StandardCharsets.UTF_8));
+                        break;
+                    }
+                }
+            }
+            return ver;
+        } catch (Throwable th) {
+            return null;
+        }
+    }
+
+    private static String versionFrom(String text) {
+        if (text == null) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("__version__\\s*=\\s*'([^']+)'").matcher(text);
+        return m.find() ? m.group(1) : null;
+    }
+
+    private static byte[] readAll(InputStream in) throws Exception {
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = in.read(buf)) >= 0) bos.write(buf, 0, n);
+        return bos.toByteArray();
     }
 
     private static File ytdlpRoot(Context context) {
@@ -253,6 +332,40 @@ public final class YtEngine {
         return start >= 0 ? s.substring(start, end + 1) : s;
     }
 
+    /** Cookies of the app's WebView as a Netscape file, so yt-dlp downloads with the user's YouTube session. */
+    static File cookiesFile(Context context) {
+        try {
+            StringBuilder sb = new StringBuilder("# Netscape HTTP Cookie File\n");
+            String[][] domains = {
+                    {".youtube.com", "https://music.youtube.com/"},
+                    {".google.com", "https://www.google.com/"},
+                    {"accounts.google.com", "https://accounts.google.com/"},
+                    {".googleusercontent.com", "https://www.googleusercontent.com/"},
+            };
+            for (String[] d : domains) {
+                String cookies = android.webkit.CookieManager.getInstance().getCookie(d[1]);
+                if (cookies == null || cookies.isEmpty()) continue;
+                for (String c : cookies.split(";")) {
+                    int eq = c.indexOf('=');
+                    if (eq <= 0) continue;
+                    String name = c.substring(0, eq).trim();
+                    String value = c.substring(eq + 1).trim();
+                    if (name.isEmpty()) continue;
+                    sb.append(d[0]).append("\tTRUE\t/\t").append(d[0].startsWith("accounts") ? "TRUE" : "FALSE")
+                            .append("\t2147483647\t").append(name).append('\t').append(value).append('\n');
+                }
+            }
+            File f = new File(context.getCacheDir(), "cookies.txt");
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(f);
+            fos.write(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            fos.close();
+            return sb.length() > 40 ? f : null;
+        } catch (Throwable th) {
+            DlHelper.noteError(th);
+            return null;
+        }
+    }
+
     private static void addProxy(YoutubeDLRequest req, boolean direct) {
         if (direct) return;
         try {
@@ -289,6 +402,8 @@ public final class YtEngine {
             req.addOption("--continue");
             req.addOption("-o", own.getAbsolutePath() + "/%(artist,uploader)s - %(title)s.%(ext)s");
             addProxy(req, direct);
+            File cookies = cookiesFile(context);
+            if (cookies != null) req.addOption("--cookies", cookies.getAbsolutePath());
             YoutubeDL.getInstance().execute(req, jobId, listener == null ? null : new Function3<Float, Long, String, Unit>() {
                 @Override
                 public Unit invoke(Float fraction, Long eta, String line) {
@@ -314,6 +429,10 @@ public final class YtEngine {
         YoutubeDLRequest req = new YoutubeDLRequest("https://www.youtube.com/watch?v=" + videoId);
         req.addOption("--continue");
         req.addOption("--no-playlist");
+        {
+            File cookies = cookiesFile(context);
+            if (cookies != null) req.addOption("--cookies", cookies.getAbsolutePath());
+        }
         req.addOption("--retries", 10);
         req.addOption("--fragment-retries", 10);
         req.addOption("--extractor-retries", 3);
