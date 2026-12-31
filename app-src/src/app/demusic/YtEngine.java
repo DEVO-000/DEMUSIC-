@@ -34,6 +34,8 @@ public final class YtEngine {
     static final String AUDIO = "a:";
     static final String MP3 = "mp3:";
     static final String VIDEO = "v:";
+    /** The recipe the owner confirmed working: {@code -f bestaudio[ext=m4a]/bestaudio/best}, no post-processing. */
+    static final String BEST = "best:";
     private static final AtomicBoolean INITING = new AtomicBoolean(false);
     private static volatile boolean ready = false;
     private static volatile boolean failed = false;
@@ -270,9 +272,48 @@ public final class YtEngine {
         File dir = new File(context.getCacheDir(), "songs");
         if (!dir.exists()) dir.mkdirs();
         String rest = spec.substring(SCHEME.length());
-        boolean mp3 = rest.startsWith(MP3);
-        boolean video = rest.startsWith(VIDEO);
-        String value = rest.substring(rest.indexOf(':') + 1);
+        boolean best = rest.startsWith(BEST);
+        boolean mp3 = !best && rest.startsWith(MP3);
+        boolean video = !best && rest.startsWith(VIDEO);
+        String value = best ? "" : rest.substring(rest.indexOf(':') + 1);
+        if (best) {
+            // Exactly the options that download everything for the owner (no ffmpeg needed):
+            // format bestaudio[ext=m4a]/bestaudio/best, name "<artist or uploader> - <title>.<ext>", errors ignored.
+            File own = new File(dir, jobId);
+            if (!own.exists()) own.mkdirs();
+            YoutubeDLRequest req = new YoutubeDLRequest("https://www.youtube.com/watch?v=" + videoId);
+            req.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best");
+            req.addOption("--ignore-errors");
+            req.addOption("--no-playlist");
+            req.addOption("--socket-timeout", 20);
+            req.addOption("--retries", 10);
+            req.addOption("--fragment-retries", 10);
+            req.addOption("--no-mtime");
+            req.addOption("--continue");
+            req.addOption("-o", own.getAbsolutePath() + "/%(artist,uploader)s - %(title)s.%(ext)s");
+            addProxy(req, direct);
+            YoutubeDL.getInstance().execute(req, jobId, listener == null ? null : new Function3<Float, Long, String, Unit>() {
+                @Override
+                public Unit invoke(Float fraction, Long eta, String line) {
+                    try {
+                        listener.onProgress(fraction == null ? 0f : fraction, eta == null ? 0L : eta, line);
+                    } catch (Throwable ignored) {
+                    }
+                    return Unit.INSTANCE;
+                }
+            });
+            File[] files = own.listFiles();
+            File found = null;
+            if (files != null) {
+                for (File f : files) {
+                    String n = f.getName();
+                    if (n.endsWith(".part") || n.endsWith(".ytdl") || n.endsWith(".temp") || n.endsWith(".part-Frag")) continue;
+                    if (found == null || f.length() > found.length()) found = f;
+                }
+            }
+            if (found == null || !found.exists() || found.length() < 1000) throw new Exception("yt-dlp не вернул файл");
+            return found;
+        }
         YoutubeDLRequest req = new YoutubeDLRequest("https://www.youtube.com/watch?v=" + videoId);
         req.addOption("--continue");
         req.addOption("--no-playlist");

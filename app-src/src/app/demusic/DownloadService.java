@@ -70,17 +70,23 @@ public class DownloadService extends Service {
 
     public static class Fmt {
         public final String label;
+        public final String sub;
         public final String url;
         public final long bitrate;
         public final String ext;
         public final int kind;
 
-        public Fmt(String label, String url, long bitrate, String ext, int kind) {
+        public Fmt(String label, String sub, String url, long bitrate, String ext, int kind) {
             this.label = label;
+            this.sub = sub == null ? "" : sub;
             this.url = url;
             this.bitrate = bitrate;
             this.ext = ext;
             this.kind = kind;
+        }
+
+        public Fmt(String label, String url, long bitrate, String ext, int kind) {
+            this(label, "", url, bitrate, ext, kind);
         }
     }
 
@@ -579,8 +585,11 @@ public class DownloadService extends Service {
     private int downloadViaYtdlp(Job job) {
         String jid = String.valueOf(job.id);
         File file = null;
+        boolean best = (YtEngine.SCHEME + YtEngine.BEST).equals(job.url);
         try {
+            step(job, best ? "Запускаем движок yt-dlp (первый запуск — до минуты)…" : "Запускаем yt-dlp…");
             try {
+                if (best) step(job, "Качаем лучший звук через обход блокировок…");
                 file = YtEngine.download(this, jid, job.videoId, job.url, (fraction, eta, line) -> {
                     if (job.cancelled) return;
                     long totalBytes = YtEngine.parseTotalBytes(line);
@@ -593,6 +602,7 @@ public class DownloadService extends Service {
             } catch (Throwable viaProxy) {
                 DlHelper.noteError(viaProxy);
                 job.error = "через обход не вышло — пробую напрямую";
+                step(job, "Через обход не вышло (" + DlHelper.text(viaProxy) + ") — качаем напрямую");
                 if (job.cancelled) return STATE_CANCELLED;
                 file = YtEngine.download(this, jid, job.videoId, job.url, (fraction, eta, line) -> {
                     if (job.cancelled) return;
@@ -605,8 +615,16 @@ public class DownloadService extends Service {
                 }, true);
             }
             job.part = file;
+            step(job, "Файл получен (" + human(file.length()) + ")");
             String ext = file.getName().contains(".") ? file.getName().substring(file.getName().lastIndexOf('.') + 1) : "";
-            if (!ext.isEmpty()) {
+            if (best) {
+                // yt-dlp named it "<artist or uploader> - <title>.<ext>"
+                String base = file.getName();
+                int dot = base.lastIndexOf('.');
+                job.name2 = sanitizeFile(dot > 0 ? base.substring(0, dot) : base) + "." + (ext.isEmpty() ? "m4a" : ext);
+                job.artist = "";
+                job.title = job.name2;
+            } else if (!ext.isEmpty()) {
                 String base = job.name2 != null ? job.name2 : job.name;
                 int dot = base.lastIndexOf('.');
                 job.name2 = (dot > 0 ? base.substring(0, dot) : base) + "." + ext;
@@ -616,11 +634,19 @@ public class DownloadService extends Service {
                 file.delete();
                 return STATE_CANCELLED;
             }
+            step(job, "Сохраняем " + job.name2 + "…");
             int saved = saveFile(job.name2 != null ? job.name2 : job.name, file);
             //noinspection ResultOfMethodCallIgnored
             file.delete();
-            job.error = saved == 1 ? null : DlHelper.lastErrorText();
-            return saved == 1 ? STATE_DONE : STATE_ERROR;
+            if (saved == 1 || saved == 3) {
+                job.savedTo = saved == 1 ? "Музыка/DEMUSIC+" : "Android/data/app.demusic/files/Music/DEMUSIC+";
+                step(job, "Сохранено в " + job.savedTo);
+                job.error = null;
+                return STATE_DONE;
+            }
+            job.error = DlHelper.lastErrorText();
+            step(job, "Сохранить не удалось: " + job.error);
+            return STATE_ERROR;
         } catch (Throwable th) {
             DlHelper.noteError(th);
             job.error = DlHelper.text(th);
@@ -1164,55 +1190,47 @@ public class DownloadService extends Service {
 
     public static List<Fmt> getFormats(String videoId) {
         ArrayList<Fmt> out = new ArrayList<>();
-        if (videoId != null && videoId.length() >= 6) {
-            // 1. the page itself: the streams the player is playing right now (no request can be refused)
-            AudioSource page = null;
+        if (videoId == null || videoId.length() < 6) return out;
+        // 1. the recipe the owner confirmed working: yt-dlp, bestaudio m4a, no conversion
+        out.add(new Fmt("Скачать песню", "Лучший звук в M4A · проверенный способ", SCHEME_BEST, 0, "m4a", KIND_AUDIO));
+        // 2. the sound the player already played, as MP3 with tags
+        out.add(new Fmt("Скачать в MP3", "192 кбит/с · с обложкой и названием", "track:" + videoId + ":mp3", 192000L, "mp3", KIND_AUDIO));
+        // 3. the streams the page / the InnerTube clients know (also used when the first two fail)
+        AudioSource page = null;
+        try {
+            page = pageSource(videoId, false);
+        } catch (Throwable th) {
+            DlHelper.noteError(th);
+        }
+        if (page == null || (page.audio.isEmpty() && page.captured.isEmpty())) page = null;
+        YtDirect.Info info = null;
+        if (page == null) {
             try {
-                page = pageSource(videoId, false);
+                info = YtDirect.resolve(videoId, true);
             } catch (Throwable th) {
                 DlHelper.noteError(th);
             }
-            if (page == null || (page.audio.isEmpty() && page.captured.isEmpty())) page = null;
-            // 2. the native InnerTube clients (the YoutubeExplode / YoutubeToMP3 recipe)
-            YtDirect.Info info = null;
-            if (page == null) {
-                try {
-                    info = YtDirect.resolve(videoId, true);
-                } catch (Throwable th) {
-                    DlHelper.noteError(th);
-                }
-            }
-            AudioSource src = page;
-            if (src == null && info != null && !info.audio.isEmpty()) {
-                src = new AudioSource();
-                src.audio.addAll(info.audio);
-                src.title = info.title;
-                src.artist = info.author;
-            }
-            if (src != null) {
-                src.videoId = videoId;
-                lastPage = src;
-                YtDirect.Stream best = pick(src, true);
-                YtDirect.Stream aac = pick(src, false);
-                long kbps = best == null ? 0 : (best.bitrate + 500) / 1000;
-                out.add(new Fmt("MP3 · 192 кбит/с · с обложкой и названием" + (kbps > 0 ? " · источник " + kbps + " кбит/с" : ""),
-                        "track:" + videoId + ":mp3", 192000L, "mp3", KIND_AUDIO));
-                if (aac != null) {
-                    out.add(new Fmt("M4A · оригинальное качество без перекодирования" + (aac.bitrate > 0 ? " (AAC, " + ((aac.bitrate + 500) / 1000) + " кбит/с)" : ""),
-                            "track:" + videoId + ":m4a", aac.bitrate, "m4a", KIND_AUDIO));
-                }
-                return out;
-            }
-            // 3. fallbacks: yt-dlp, then the stream the page is playing / Piped / Invidious
-            List<Fmt> list = null;
-            try {
-                list = YtEngine.formats(videoId);
-            } catch (Throwable ignored) {
-            }
-            if (list != null && !list.isEmpty()) return list;
         }
-        return getFormats(videoId, false);
+        AudioSource src = page;
+        if (src == null && info != null && !info.audio.isEmpty()) {
+            src = new AudioSource();
+            src.audio.addAll(info.audio);
+            src.title = info.title;
+            src.artist = info.author;
+        }
+        if (src != null) {
+            src.videoId = videoId;
+            lastPage = src;
+            YtDirect.Stream aac = pick(src, false);
+            if (aac != null) {
+                out.add(new Fmt("M4A без перекодирования", "Оригинальный звук AAC" + (aac.bitrate > 0 ? ", " + ((aac.bitrate + 500) / 1000) + " кбит/с" : ""),
+                        "track:" + videoId + ":m4a", aac.bitrate, "m4a", KIND_AUDIO));
+            }
+        }
+        return out;
     }
+
+    static final String SCHEME_BEST = YtEngine.SCHEME + YtEngine.BEST;
 
     /** Fallbacks when the direct clients are refused: player stream, InnerTube clients, Piped, Invidious. */
     static List<Fmt> getFormats(String videoId, boolean skipPlayerStream) {

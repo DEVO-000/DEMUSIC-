@@ -28,6 +28,7 @@ import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * All floating windows of the app (menu, strategies, custom flags, download, about, memory).
@@ -206,6 +207,7 @@ public final class DmWindow {
     private void closeCardsOnly() {
         for (AnchorWrap w : allWraps()) MenuFx.closeMenu(w, null);
         openWrap = null;
+        setFabOverWindow(false);
         LiquidGlassFab f = activity.fab;
         if (f != null) {
             f.animate().cancel();
@@ -253,14 +255,26 @@ public final class DmWindow {
         fabWasRotated = true;
     }
 
-    /** Lays the window out on the edge opposite to the button. */
+    /** A "full" window covers the button's place: keep the button on top of it so it still closes the window. */
+    private void setFabOverWindow(boolean over) {
+        LiquidGlassFab f = activity.fab;
+        if (f == null) return;
+        try {
+            f.setElevation(over ? activity.dp(170) : activity.dp(130));
+            if (over) f.bringToFront();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Lays the window out next to the button (above or below it, wherever there is more room). */
     private void applyAnchor(AnchorWrap wrap) {
         MainActivity.Anchor a = activity.windowAnchor();
         int width = Math.max(dp(200), Math.min(dp(280), activity.root.getWidth() - dp(24)));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, -2, a.gravity());
         lp.setMargins(a.alignStart ? a.sideMargin : 0, a.topMargin, a.alignStart ? 0 : a.sideMargin, a.bottomMargin);
         wrap.setMaxHeight(activity.windowMaxHeight(a));
-        wrap.setAnchor(true);
+        wrap.setAnchor(a.fromBottom());
+        setFabOverWindow(a.full);
         ViewParent p = wrap.getParent();
         if (p instanceof FrameLayout) wrap.setLayoutParams(lp);
     }
@@ -274,7 +288,8 @@ public final class DmWindow {
         lp.gravity = a.gravity();
         lp.setMargins(a.alignStart ? a.sideMargin : 0, a.topMargin, a.alignStart ? 0 : a.sideMargin, a.bottomMargin);
         w.setMaxHeight(activity.windowMaxHeight(a));
-        w.setAnchor(true);
+        w.setAnchor(a.fromBottom());
+        setFabOverWindow(a.full);
         w.setLayoutParams(lp);
     }
 
@@ -339,7 +354,7 @@ public final class DmWindow {
         }
 
         private boolean canSwipe() {
-            return fromBottom ? scroll.getScrollY() <= 2 : scroll.getScrollY() >= scroll.getChildAt(0).getHeight() - scroll.getHeight() - 2;
+            return false;      // closing is by the floating button (or a tap outside), not by a swipe
         }
 
         @Override
@@ -701,16 +716,17 @@ public final class DmWindow {
     private TextView reportBtn;
 
     private void buildDownloadCard() {
-        downloadCard = baseCard(26, 20, 18, 20, 18);
+        Palette p = palette();
+        downloadCard = baseCard(28, 14, 14, 14, 14);          // the same card as the menu
         LinearLayout titleRow = new LinearLayout(activity);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity_CENTER_VERTICAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(activity);
         dmFont(title);
         title.setText("Скачать песню");
-        title.setTextColor(palette().getInk());
-        title.setTextSize(17f);
         dmFontStyled(title, 1);
+        title.setTextColor(p.getInk());
+        title.setTextSize(17f);
         titleRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
         final ImageView heart = new ImageView(activity);
         heart.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
@@ -727,62 +743,43 @@ public final class DmWindow {
         downloadCard.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
         TextView sub = new TextView(activity);
         dmFont(sub);
-        sub.setTextColor(palette().getMuted());
-        sub.setTextSize(13f);
+        sub.setTextColor(p.getMuted());
+        sub.setTextSize(11.5f);
         sub.setMaxLines(2);
-        downloadCard.addView(sub, padParams(0, 4, 0, 0));
+        sub.setPadding(dp(15), 0, dp(15), 0);
+        downloadCard.addView(sub, padParams(0, 2, 0, 0));
         dlSubtitle = sub;
         LinearLayout list = new LinearLayout(activity);
         dlList = list;
         list.setOrientation(LinearLayout.VERTICAL);
-        downloadCard.addView(list, padParams(0, 14, 0, 0));
+        downloadCard.addView(list, padParams(0, 2, 0, 0));
         TextView status = new TextView(activity);
         dmFont(status);
         dlStatus = status;
-        status.setTextColor(palette().getMuted());
-        status.setTextSize(13f);
-        downloadCard.addView(status, padParams(0, 12, 0, 0));
+        status.setTextColor(p.getMuted());
+        status.setTextSize(12.5f);
+        status.setPadding(dp(15), dp(12), dp(15), dp(4));
+        downloadCard.addView(status, padParams(0, 0, 0, 0));
         ProgressBar pb = new ProgressBar(activity);
         dlProgress = pb;
         pb.setIndeterminate(true);
         LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(-2, -2);
-        pbLp.gravity = Gravity_CENTER_HORIZONTAL;
+        pbLp.gravity = Gravity.CENTER_HORIZONTAL;
         pbLp.topMargin = dp(10);
         downloadCard.addView(pb, pbLp);
         LinearLayout btns = new LinearLayout(activity);
         dlBtnRow = btns;
+        btns.setOrientation(LinearLayout.VERTICAL);
         btns.setVisibility(View.GONE);
-        downloadCard.addView(btns, padParams(0, 16, 0, 0));
-        TextView dlBtn = new TextView(activity);
-        dmFont(dlBtn);
-        dlBtn.setText("Скачать");
-        dlBtn.setTextColor(0xFFFFFFFF);
-        dlBtn.setTextSize(15f);
-        dmFontStyled(dlBtn, 1);
-        dlBtn.setGravity(Gravity_CENTER);
-        GradientDrawable dlBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{COLOR_BRAND, COLOR_BRAND2});
-        dlBg.setCornerRadius(activity.getResources().getDisplayMetrics().density * 24f);
-        dlBtn.setBackground(dlBg);
-        dlBtn.setPadding(0, dp(13), 0, dp(13));
+        downloadCard.addView(btns, padParams(0, 4, 0, 0));
+        TextView dlBtn = pillButton("Скачать", p.getInk(), p.getOnInk(), this::onDownloadPressed);
         btns.addView(dlBtn, new LinearLayout.LayoutParams(-1, -2));
-        dlBtn.setOnClickListener(v -> onDownloadPressed());
-        TextView rep = new TextView(activity);
-        dmFont(rep);
+        TextView rep = pillButton("Скопировать отчёт", p.getCard(), p.getInk(), null);
         reportBtn = rep;
-        rep.setText("Скопировать отчёт");
-        rep.setTextColor(palette().getInk());
-        rep.setTextSize(14f);
-        dmFontStyled(rep, 1);
-        rep.setGravity(Gravity.CENTER);
-        rep.setPadding(0, dp(11), 0, dp(11));
-        GradientDrawable repBg = new GradientDrawable();
-        repBg.setColor(palette().getCard());
-        repBg.setCornerRadius(24f * activity.getResources().getDisplayMetrics().density);
-        rep.setBackground(repBg);
         rep.setVisibility(View.GONE);
         LinearLayout.LayoutParams repLp = new LinearLayout.LayoutParams(-1, -2);
         repLp.topMargin = dp(8);
-        downloadCard.addView(rep, repLp);
+        btns.addView(rep, repLp);
         dlWrap = wrap(downloadCard, false);
         attach(dlWrap);
     }
@@ -804,11 +801,11 @@ public final class DmWindow {
         if (dlList != null) dlList.setVisibility(View.GONE);
         if (dlBtnRow != null) dlBtnRow.setVisibility(View.GONE);
         if (reportBtn != null) reportBtn.setVisibility(View.GONE);
+        if (reportBtn != null) reportBtn.setOnClickListener(v -> copyReport(jobId));
         dlStatus.setVisibility(View.VISIBLE);
         dlStatus.setText("Запуск…");
         dlProgress.setIndeterminate(true);
         dlProgress.setVisibility(View.VISIBLE);
-        if (reportBtn != null) reportBtn.setOnClickListener(v -> copyReport(jobId));
         relayoutOpen();
         pollJob(jobId);
     }
@@ -828,6 +825,10 @@ public final class DmWindow {
         }
         dlProgress.setVisibility(View.GONE);
         dlStatus.setText(Boolean.TRUE.equals(st.ok) ? st.line : "Не получилось.\n" + st.line);
+        if (dlBtnRow != null) {
+            dlBtnRow.setVisibility(View.VISIBLE);
+            if (dlBtnRow.getChildCount() > 0) dlBtnRow.getChildAt(0).setVisibility(View.GONE);
+        }
         if (reportBtn != null) reportBtn.setVisibility(View.VISIBLE);
         relayoutOpen();
     }
@@ -873,14 +874,7 @@ public final class DmWindow {
             dlStatus.setText("Потоки не найдены.\nПроверьте интернет и попробуйте ещё раз.");
             return;
         }
-        // Prefer the best audio by default.
-        int best = 0;
-        for (int i = 0; i < list.size(); i++) {
-            if (list.get(i).kind == DownloadService.KIND_AUDIO && (best >= list.size() || list.get(best).kind != DownloadService.KIND_AUDIO || list.get(i).bitrate > list.get(best).bitrate)) {
-                best = i;
-            }
-        }
-        selected = best;
+        selected = 0;                                 // the first row is the recipe the owner confirmed
         dlStatus.setVisibility(View.GONE);
         buildFormatRows();
         dlBtnRow.setVisibility(View.VISIBLE);
@@ -889,41 +883,40 @@ public final class DmWindow {
 
     private void buildFormatRows() {
         dlList.removeAllViews();
-        float f = activity.getResources().getDisplayMetrics().density;
+        Palette p = palette();
         for (int i = 0; i < formats.size(); i++) {
-            LinearLayout row = new LinearLayout(activity);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity_CENTER_VERTICAL);
-            row.setPadding(dp(14), dp(12), dp(14), dp(12));
-            GradientDrawable bg = new GradientDrawable();
-            boolean sel = i == selected;
-            bg.setColor(sel ? 0x2EFF2D55 : 0x14FFFFFF);
-            bg.setCornerRadius(14f * f);
-            bg.setStroke(Math.max(1, (int) f), sel ? 0x66FF2D55 : 0x1AFFFFFF);
-            row.setBackground(bg);
-            TextView label = new TextView(activity);
-            dmFont(label);
-            label.setText(formats.get(i).label);
-            label.setTextColor(sel ? 0xFFFFFFFF : 0xCCFFFFFF);
-            label.setTextSize(14.5f);
-            dmFontStyled(label, sel ? 1 : 0);
-            row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
-            TextView mark = new TextView(activity);
-            dmFont(mark);
-            mark.setText(sel ? "●" : "○");
-            mark.setTextColor(sel ? COLOR_BRAND : 0x66FFFFFF);
-            mark.setTextSize(15f);
-            row.addView(mark, new LinearLayout.LayoutParams(-2, -2));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.topMargin = i == 0 ? 0 : (int) (8f * f);
-            dlList.addView(row, lp);
             final int idx = i;
+            boolean sel = i == selected;
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(15), dp(12), dp(15), dp(12));
+            row.setBackground(rippleRounded(sel ? p.getInk() : p.getCard(), p.getRipple(), 18));
             row.setOnClickListener(v -> {
                 selected = idx;
                 buildFormatRows();
             });
+            TextView label = new TextView(activity);
+            dmFont(label);
+            label.setText(formats.get(i).label);
+            dmFontStyled(label, 1);
+            label.setTextColor(sel ? p.getOnInk() : p.getInk());
+            label.setTextSize(14f);
+            row.addView(label, new LinearLayout.LayoutParams(-2, -2));
+            String sub = formats.get(i).sub;
+            if (sub == null || sub.isEmpty()) sub = formats.get(i).ext.toUpperCase(Locale.US) + (formats.get(i).bitrate > 0 ? " · " + ((formats.get(i).bitrate + 500) / 1000) + " кбит/с" : "");
+            TextView s = new TextView(activity);
+            dmFont(s);
+            s.setText(sub);
+            s.setTextColor(sel ? p.getOnInk() : p.getMuted());
+            s.setTextSize(11.5f);
+            s.setPadding(0, dp(2), 0, 0);
+            row.addView(s, new LinearLayout.LayoutParams(-2, -2));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.topMargin = dp(10);
+            dlList.addView(row, lp);
         }
     }
+
 
     // ------------------------------------------------------------------ about
 

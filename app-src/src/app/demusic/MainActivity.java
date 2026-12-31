@@ -40,7 +40,7 @@ import java.io.InputStream;
 import java.util.List;
 
 public class MainActivity extends Activity {
-    static final String VERSION = "2.9.5";
+    static final String VERSION = "2.9.6";
     static final int COLOR_DANGER = 0xFFE5484D;
     static final int COLOR_OK = 0xFF34C759;
     static final int COLOR_WARN = 0xFFF5A524;
@@ -246,7 +246,7 @@ public class MainActivity extends Activity {
         placeholder = null;
         runOnUiThread(() -> {
             try {
-                ph.animate().alpha(0f).setDuration(220L).withEndAction(() -> ph.setVisibility(View.GONE)).start();
+                ph.animate().alpha(0f).setDuration(160L).withEndAction(() -> ph.setVisibility(View.GONE)).start();
             } catch (Throwable ignored) {
                 ph.setVisibility(View.GONE);
             }
@@ -265,7 +265,11 @@ public class MainActivity extends Activity {
                 if (!immersiveWanted(this)) {
                     top = insets.getInsets(android.view.WindowInsets.Type.statusBars() | android.view.WindowInsets.Type.displayCutout()).top;
                 }
+                int nav = insets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom;
                 int bottom = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                // gesture navigation: the bar is a thin transparent strip, the page shows through it;
+                // a three-button bar is high — keep the page above it
+                if (bottom == 0 && nav > dp(40)) bottom = nav;
                 if (v.getPaddingTop() != top || v.getPaddingBottom() != bottom) v.setPadding(0, top, 0, bottom);
             } catch (Throwable th) {
                 DlHelper.noteError(th);
@@ -318,12 +322,10 @@ public class MainActivity extends Activity {
                 android.view.WindowInsetsController c = getWindow().getInsetsController();
                 if (c != null) {
                     c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                    int nav = android.view.WindowInsets.Type.navigationBars();
                     if (hideStatus) {
-                        c.hide(nav | android.view.WindowInsets.Type.statusBars());
+                        c.hide(android.view.WindowInsets.Type.statusBars());
                     } else {
-                        c.hide(nav);
-                        c.show(android.view.WindowInsets.Type.statusBars());
+                        c.show(android.view.WindowInsets.Type.systemBars());
                     }
                 }
             } catch (Throwable th) {
@@ -333,9 +335,8 @@ public class MainActivity extends Activity {
             try {
                 android.view.View d = getWindow().getDecorView();
                 int base = android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                        | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
-                d.setSystemUiVisibility(hideStatus ? base | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN : base);
+                        | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
+                d.setSystemUiVisibility(hideStatus ? base | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY : base);
             } catch (Throwable th) {
                 DlHelper.noteError(th);
             }
@@ -505,7 +506,7 @@ public class MainActivity extends Activity {
     private final class DmChrome extends WebChromeClient {
         @Override
         public void onProgressChanged(WebView view, int progress) {
-            if (progress >= 15) hidePlaceholder();
+            if (progress >= 5) hidePlaceholder();
         }
 
         @Override
@@ -860,51 +861,68 @@ public class MainActivity extends Activity {
      */
     static final class Anchor {
         final boolean alignStart;
+        /** true: the window sits above the button (grows up from the bottom edge); false: below it. */
+        final boolean above;
+        /** true: neither side has room — the window takes the whole height, the button stays on top of it. */
+        final boolean full;
         final int topMargin;
         final int bottomMargin;
         final int sideMargin;
 
-        Anchor(boolean alignStart, int topMargin, int bottomMargin, int sideMargin) {
+        Anchor(boolean alignStart, boolean above, boolean full, int topMargin, int bottomMargin, int sideMargin) {
             this.alignStart = alignStart;
+            this.above = above;
+            this.full = full;
             this.topMargin = topMargin;
             this.bottomMargin = bottomMargin;
             this.sideMargin = sideMargin;
         }
 
         boolean fromBottom() {
-            return true;
+            return !full && above;
         }
 
         int gravity() {
-            return Gravity.BOTTOM | (alignStart ? Gravity.START : Gravity.END);
+            return (full || above ? Gravity.BOTTOM : Gravity.TOP) | (alignStart ? Gravity.START : Gravity.END);
         }
     }
 
     Anchor windowAnchor() {
         boolean alignStart = false;
+        boolean above = true;
+        boolean full = false;
         int top = dp(36);
         int bottom = dp(12);
         try {
             int h = root.getHeight();
             int w = root.getWidth();
             if (fab != null && h > 0 && w > 0) {
-                float cy = fab.getY() + fab.getHeight() / 2f;
                 float cx = fab.getX() + fab.getWidth() / 2f;
-                alignStart = cx < w * 0.45f;      // button on the left -> window on the left
-                if (cy >= h / 2f) {
-                    // button in the lower half: the window sits above it
-                    bottom = Math.max(dp(12), h - (int) fab.getY() + dp(10));
+                alignStart = cx < w * 0.45f;                    // button on the left -> window on the left
+                int fabTop = (int) fab.getY();
+                int fabBottom = fabTop + fab.getHeight();
+                int spaceAbove = Math.max(0, fabTop - dp(10) - dp(36));
+                int spaceBelow = Math.max(0, h - fabBottom - dp(10) - dp(12));
+                above = spaceAbove >= spaceBelow;                // open on the side where there is more room
+                int room = Math.max(spaceAbove, spaceBelow);
+                // a window of ~330 dp fits neither side only when the button sits in the middle of a short screen:
+                // then it takes the whole height and the button stays on top of it
+                if (room < dp(330)) full = true;
+                if (full) {
+                    top = dp(36);
+                    bottom = dp(12);
+                } else if (above) {
+                    bottom = h - fabTop + dp(10);
                 } else {
-                    // button in the upper half: the window may not reach up to it
-                    top = Math.max(dp(36), (int) fab.getY() + fab.getHeight() + dp(10));
+                    top = fabBottom + dp(10);
                 }
             }
         } catch (Throwable ignored) {
         }
-        return new Anchor(alignStart, top, bottom, dp(16));
+        return new Anchor(alignStart, above, full, top, bottom, dp(16));
     }
 
-    /** Maximum height for a window so it fits between the screen top and the button zone. */
+    /** Maximum height for a window: the room on its side, or the whole screen height for a "full" window. */
     int windowMaxHeight(Anchor a) {
         int h = root.getHeight();
         if (h <= 0) return -1;

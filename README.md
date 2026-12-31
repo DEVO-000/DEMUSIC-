@@ -45,9 +45,9 @@ YoutubeExplode: InnerTube-клиенты VISIONOS → ANDROID, без yt-dlp и 
 BASE_APK=/path/DEMUSIC-2.9.1.apk \
 JDK=/path/to/jdk-17 BUILD_TOOLS=/path/to/build-tools ANDROID_JAR=/path/to/android.jar \
 CP_JARS=/path/lib1.jar:/path/lib2.jar \
-VERSION=2.9.5 VERSION_CODE=23 BASE_VERSION=2.9.1 \
+VERSION=2.9.6 VERSION_CODE=24 BASE_VERSION=2.9.1 \
 bash build.sh
-# результат: build/out/DEMUSIC-2.9.5.apk
+# результат: build/out/DEMUSIC-2.9.6.apk
 ```
 
 Тесты на JVM (без Android): `tests/DmNetTest.java` (сетевой клиент, нужны локальные HTTP/SOCKS5
@@ -62,7 +62,7 @@ APK подписан ключом из `keystore/demusic-release.jks`. **Клю�
 ## update.json
 
 ```json
-{ "versionCode": 23, "versionName": "2.9.5", "apkUrl": "...", "notesList": ["#Исправлено", "..."], "notes": "...", "sha256": "..." }
+{ "versionCode": 24, "versionName": "2.9.6", "apkUrl": "...", "notesList": ["#Исправлено", "..."], "notes": "...", "sha256": "..." }
 ```
 
 Приложение проверяет его при запуске (`raw.githubusercontent.com`), показывает окно обновлений
@@ -71,6 +71,12 @@ APK подписан ключом из `keystore/demusic-release.jks`. **Клю�
 
 ## История версий
 
+* **2.9.6** — скачивание: основным стал рецепт владельца — yt-dlp с выбором
+  `bestaudio[ext=m4a]/bestaudio/best` без конвертации (`YtEngine.BEST`), файл называется
+  «Исполнитель - Название.m4a»; запись звука плеера и остальные способы остались следующими пунктами списка.
+  Окно скачивания оформлено как меню. Жесты телефона не скрываются (видна панель навигации), скрывается только
+  строка состояния; логотип на старте растворяется, как только страница начинает рисоваться. Окна закрываются
+  только кнопкой или касанием вне окна (свайп убран) и открываются с той стороны от кнопки, где больше места.
 * **2.9.5** — скачивание больше не зависит от ссылки на звук: страница запоминает всё, что плеер
   проиграл (`SourceBuffer.appendBuffer`), и файл собирается из этой записи; ссылка на поток нужна только
   если записи нет. Окно скачивания остаётся открытым и показывает ход работы и текст ошибки, кнопка
