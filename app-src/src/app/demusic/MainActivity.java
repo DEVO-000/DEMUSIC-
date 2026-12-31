@@ -40,7 +40,7 @@ import java.io.InputStream;
 import java.util.List;
 
 public class MainActivity extends Activity {
-    static final String VERSION = "2.9.6";
+    static final String VERSION = "2.9.7";
     static final int COLOR_DANGER = 0xFFE5484D;
     static final int COLOR_OK = 0xFF34C759;
     static final int COLOR_WARN = 0xFFF5A524;
@@ -214,12 +214,19 @@ public class MainActivity extends Activity {
 
     /** Logo on black while the home page is being prepared; fades out as soon as the page starts drawing. */
     private void buildPlaceholder() {
+        // the page theme of the last session decides the WebView colour until the page paints
+        try {
+            isDark = getSharedPreferences("dm", 0).getBoolean("page_dark", isDark);
+        } catch (Throwable ignored) {
+        }
+        WebView w0 = web;
+        if (w0 != null) w0.setBackgroundColor(isDark ? 0xFF111111 : 0xFFFFFFFF);
         try {
             FrameLayout ph = new FrameLayout(this);
-            ph.setBackgroundColor(isDark ? 0xFF030303 : 0xFFFFFFFF);
+            ph.setBackgroundColor(0xFF000000);
             ImageView logo = new ImageView(this);
             logo.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            try (InputStream in = getAssets().open(isDark ? "logo_dark.jpg" : "logo_light.jpg")) {
+            try (InputStream in = getAssets().open("logo_dark.jpg")) {
                 Bitmap b = BitmapFactory.decodeStream(in);
                 if (b != null) logo.setImageBitmap(b);
             } catch (Throwable ignored) {
@@ -228,7 +235,7 @@ public class MainActivity extends Activity {
             ph.addView(logo, lp);
             TextView hint = new TextView(this);
             hint.setText("Подключаемся…");
-            hint.setTextColor(isDark ? 0xFF9B9B9B : 0xFF6E6E6E);
+            hint.setTextColor(0xFF9B9B9B);
             hint.setTextSize(14f);
             FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL);
             hl.topMargin = dp(300);
@@ -774,6 +781,9 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (dark != isDark) {
                 isDark = dark;
+                getSharedPreferences("dm", 0).edit().putBoolean("page_dark", dark).apply();
+                WebView w = web;
+                if (w != null) w.setBackgroundColor(dark ? 0xFF111111 : 0xFFFFFFFF);
                 if (fab != null) fab.setThemeDark(dark);
                 if (win != null) win.onThemeChanged();
             }
@@ -905,9 +915,9 @@ public class MainActivity extends Activity {
                 int spaceBelow = Math.max(0, h - fabBottom - dp(10) - dp(12));
                 above = spaceAbove >= spaceBelow;                // open on the side where there is more room
                 int room = Math.max(spaceAbove, spaceBelow);
-                // a window of ~330 dp fits neither side only when the button sits in the middle of a short screen:
-                // then it takes the whole height and the button stays on top of it
-                if (room < dp(330)) full = true;
+                // the menu needs ~500 dp: when the button leaves less room on both sides, the window takes the
+                // whole height (never cut) and the button stays on top of it
+                if (room < dp(500)) full = true;
                 if (full) {
                     top = dp(36);
                     bottom = dp(12);

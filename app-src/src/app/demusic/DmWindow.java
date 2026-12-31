@@ -326,6 +326,7 @@ public final class DmWindow {
             super(context);
             this.card = card;
             setElevation(dp(150));
+            setClipToOutline(true);
             scroll = new ScrollView(context);
             scroll.setVerticalScrollBarEnabled(false);
             scroll.setOverScrollMode(OVER_SCROLL_NEVER);
@@ -343,6 +344,18 @@ public final class DmWindow {
         void setAnchor(boolean bottom) {
             fromBottom = bottom;
             MenuFx.anchor(this, bottom);
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            // the same 28 dp rounding as the card inside
+            setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, android.graphics.Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), 28f * view.getResources().getDisplayMetrics().density);
+                }
+            });
         }
 
         @Override
@@ -684,27 +697,30 @@ public final class DmWindow {
         this.dlVideoId = videoId == null ? "" : videoId;
         this.dlTitle = title == null ? "" : title;
         this.dlArtist = artist == null ? "" : artist;
-        this.formats = null;
+        this.formats = DownloadService.quickFormats(videoId == null ? "" : videoId);
         this.selected = 0;
         StringBuilder sb = new StringBuilder();
         if (!dlArtist.isEmpty()) sb.append(dlArtist).append(" — ");
         sb.append(dlTitle.isEmpty() ? dlVideoId : dlTitle);
         dlSubtitle.setText(sb.toString());
-        restyle(downloadCard, 26);
+        restyle(downloadCard, 28);
         if (dlHeart != null) dlHeart.setImageResource(PlaybackService.isLiked() ? R.drawable.ic_dm_heart : R.drawable.ic_dm_heart_border);
         dlList.removeAllViews();
         dlList.setVisibility(View.VISIBLE);
-        dlBtnRow.setVisibility(View.GONE);
+        dlBtnRow.setVisibility(View.VISIBLE);
+        if (dlBtnRow.getChildCount() > 0) dlBtnRow.getChildAt(0).setVisibility(View.VISIBLE);
         if (reportBtn != null) reportBtn.setVisibility(View.GONE);
         dlStatus.setVisibility(View.VISIBLE);
-        dlStatus.setText("Ищем звук песни…");
+        dlStatus.setText("Ищем ещё варианты…");
+        dlProgress.setIndeterminate(true);
         dlProgress.setVisibility(View.VISIBLE);
+        buildFormatRows();
         openCard(dlWrap);
         final String vid = this.dlVideoId;
         new Thread(() -> {
             List<DownloadService.Fmt> list;
             try {
-                list = DownloadService.getFormats(vid);
+                list = DownloadService.extraFormats(vid);
             } catch (Throwable th) {
                 list = null;
             }
@@ -846,6 +862,9 @@ public final class DmWindow {
             synchronized (st.log) {
                 for (String line : st.log) sb.append(line).append('\n');
             }
+            synchronized (st.tail) {
+                for (String line : st.tail) sb.append("  ").append(line).append('\n');
+            }
         }
         sb.append("Обход: ").append(activity.currentStrategyText()).append('\n');
         sb.append("VPN: ").append(VpnUtil.isVpnActive(activity) ? "да" : "нет");
@@ -868,13 +887,16 @@ public final class DmWindow {
     private void fetchFormatsDone(List<DownloadService.Fmt> list) {
         if (downloadCard == null || dlWrap == null || dlWrap.getVisibility() != View.VISIBLE) return;
         dlProgress.setVisibility(View.GONE);
-        formats = list;
+        if (formats == null) formats = DownloadService.quickFormats(dlVideoId);
+        if (list != null && !list.isEmpty()) {
+            for (DownloadService.Fmt f : list) formats.add(f);
+        }
         if (list == null || list.isEmpty()) {
             dlStatus.setVisibility(View.VISIBLE);
-            dlStatus.setText("Потоки не найдены.\nПроверьте интернет и попробуйте ещё раз.");
+            dlStatus.setText("Других вариантов нет — работают два основных");
+            buildFormatRows();
             return;
         }
-        selected = 0;                                 // the first row is the recipe the owner confirmed
         dlStatus.setVisibility(View.GONE);
         buildFormatRows();
         dlBtnRow.setVisibility(View.VISIBLE);

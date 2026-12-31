@@ -45,9 +45,9 @@ YoutubeExplode: InnerTube-клиенты VISIONOS → ANDROID, без yt-dlp и 
 BASE_APK=/path/DEMUSIC-2.9.1.apk \
 JDK=/path/to/jdk-17 BUILD_TOOLS=/path/to/build-tools ANDROID_JAR=/path/to/android.jar \
 CP_JARS=/path/lib1.jar:/path/lib2.jar \
-VERSION=2.9.6 VERSION_CODE=24 BASE_VERSION=2.9.1 \
+VERSION=2.9.7 VERSION_CODE=25 BASE_VERSION=2.9.1 \
 bash build.sh
-# результат: build/out/DEMUSIC-2.9.6.apk
+# результат: build/out/DEMUSIC-2.9.7.apk
 ```
 
 Тесты на JVM (без Android): `tests/DmNetTest.java` (сетевой клиент, нужны локальные HTTP/SOCKS5
@@ -62,7 +62,7 @@ APK подписан ключом из `keystore/demusic-release.jks`. **Клю�
 ## update.json
 
 ```json
-{ "versionCode": 24, "versionName": "2.9.6", "apkUrl": "...", "notesList": ["#Исправлено", "..."], "notes": "...", "sha256": "..." }
+{ "versionCode": 25, "versionName": "2.9.7", "apkUrl": "...", "notesList": ["#Исправлено", "..."], "notes": "...", "sha256": "..." }
 ```
 
 Приложение проверяет его при запуске (`raw.githubusercontent.com`), показывает окно обновлений
@@ -71,6 +71,12 @@ APK подписан ключом из `keystore/demusic-release.jks`. **Клю�
 
 ## История версий
 
+* **2.9.7** — окно скачивания показывает два основных способа сразу (дальнейшие варианты добавляются,
+  когда найдутся); рецепт yt-dlp идёт сначала напрямую, как в скрипте владельца, затем через обход;
+  движение yt-dlp видно в окне и попадает в отчёт; распаковка ffmpeg при старте убрана. Стартовый экран
+  всегда чёрный с белым логотипом (раньше в светлой теме был белым), WebView окрашивается по теме страницы
+  прошлой сессии. Окна: если места меньше 500 dp, окно занимает весь экран (не обрезается); при обрезке
+  края остаются закруглёнными (`clipToOutline`).
 * **2.9.6** — скачивание: основным стал рецепт владельца — yt-dlp с выбором
   `bestaudio[ext=m4a]/bestaudio/best` без конвертации (`YtEngine.BEST`), файл называется
   «Исполнитель - Название.m4a»; запись звука плеера и остальные способы остались следующими пунктами списка.

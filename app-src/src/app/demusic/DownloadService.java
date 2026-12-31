@@ -97,7 +97,19 @@ public class DownloadService extends Service {
         volatile int pct = -1;
         volatile Boolean ok;
         final ArrayList<String> log = new ArrayList<>();
+        final ArrayDeque<String> tail = new ArrayDeque<>();
         final long t0 = System.currentTimeMillis();
+
+        /** Last output lines of the download engine (for the report). */
+        void engine(String line) {
+            if (line == null) return;
+            String t = line.trim();
+            if (t.isEmpty() || t.length() > 160) return;
+            synchronized (tail) {
+                tail.addLast(t);
+                while (tail.size() > 14) tail.removeFirst();
+            }
+        }
 
         void step(String text) {
             line = text;
@@ -581,38 +593,40 @@ public class DownloadService extends Service {
         }
     }
 
-    /** yt-dlp: through the bypass engine first, then directly. */
+    private void ytdlpProgress(Job job, Float fraction, String line) {
+        if (job.cancelled) return;
+        try {
+            if (job.status != null) job.status.engine(line);
+            long totalBytes = YtEngine.parseTotalBytes(line);
+            if (totalBytes > 0 && fraction != null && fraction >= 0f && fraction <= 1f) {
+                job.total = totalBytes;
+                job.done = (long) (totalBytes * fraction);
+                if (job.status != null) job.status.line = "Скачано " + human(job.done) + " из " + human(totalBytes);
+            }
+            notifyProgress(job);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * yt-dlp. The owner's recipe (best audio m4a) goes directly first, exactly like the script that works for
+     * them, and only then through the bypass engine; other specs use the engine first.
+     */
     private int downloadViaYtdlp(Job job) {
         String jid = String.valueOf(job.id);
         File file = null;
         boolean best = (YtEngine.SCHEME + YtEngine.BEST).equals(job.url);
+        boolean directFirst = best;
         try {
             step(job, best ? "Запускаем движок yt-dlp (первый запуск — до минуты)…" : "Запускаем yt-dlp…");
+            step(job, directFirst ? "Качаем звук напрямую…" : "Качаем через обход блокировок…");
             try {
-                if (best) step(job, "Качаем лучший звук через обход блокировок…");
-                file = YtEngine.download(this, jid, job.videoId, job.url, (fraction, eta, line) -> {
-                    if (job.cancelled) return;
-                    long totalBytes = YtEngine.parseTotalBytes(line);
-                    if (totalBytes > 0 && fraction >= 0f && fraction <= 1f) {
-                        job.total = totalBytes;
-                        job.done = (long) (totalBytes * fraction);
-                    }
-                    notifyProgress(job);
-                }, false);
-            } catch (Throwable viaProxy) {
-                DlHelper.noteError(viaProxy);
-                job.error = "через обход не вышло — пробую напрямую";
-                step(job, "Через обход не вышло (" + DlHelper.text(viaProxy) + ") — качаем напрямую");
+                file = YtEngine.download(this, jid, job.videoId, job.url, (fraction, eta, line) -> ytdlpProgress(job, fraction, line), directFirst);
+            } catch (Throwable first) {
+                DlHelper.noteError(first);
+                step(job, "Не вышло (" + DlHelper.text(first) + ") — пробуем " + (directFirst ? "через обход блокировок" : "напрямую"));
                 if (job.cancelled) return STATE_CANCELLED;
-                file = YtEngine.download(this, jid, job.videoId, job.url, (fraction, eta, line) -> {
-                    if (job.cancelled) return;
-                    long totalBytes = YtEngine.parseTotalBytes(line);
-                    if (totalBytes > 0 && fraction >= 0f && fraction <= 1f) {
-                        job.total = totalBytes;
-                        job.done = (long) (totalBytes * fraction);
-                    }
-                    notifyProgress(job);
-                }, true);
+                file = YtEngine.download(this, jid, job.videoId, job.url, (fraction, eta, line) -> ytdlpProgress(job, fraction, line), !directFirst);
             }
             job.part = file;
             step(job, "Файл получен (" + human(file.length()) + ")");
@@ -650,6 +664,7 @@ public class DownloadService extends Service {
         } catch (Throwable th) {
             DlHelper.noteError(th);
             job.error = DlHelper.text(th);
+            step(job, "ошибка: " + DlHelper.text(th));
             if (file != null) {
                 //noinspection ResultOfMethodCallIgnored
                 file.delete();
@@ -1188,14 +1203,21 @@ public class DownloadService extends Service {
 
     // ------------------------------------------------------------------ format discovery
 
-    public static List<Fmt> getFormats(String videoId) {
+    /** The two choices that need no lookup: shown at once. */
+    public static List<Fmt> quickFormats(String videoId) {
         ArrayList<Fmt> out = new ArrayList<>();
         if (videoId == null || videoId.length() < 6) return out;
-        // 1. the recipe the owner confirmed working: yt-dlp, bestaudio m4a, no conversion
+        // the recipe the owner confirmed working: yt-dlp, bestaudio m4a, no conversion
         out.add(new Fmt("Скачать песню", "Лучший звук в M4A · проверенный способ", SCHEME_BEST, 0, "m4a", KIND_AUDIO));
-        // 2. the sound the player already played, as MP3 with tags
+        // the sound the player already played, as MP3 with tags
         out.add(new Fmt("Скачать в MP3", "192 кбит/с · с обложкой и названием", "track:" + videoId + ":mp3", 192000L, "mp3", KIND_AUDIO));
-        // 3. the streams the page / the InnerTube clients know (also used when the first two fail)
+        return out;
+    }
+
+    /** Further choices that need a lookup (the page, the InnerTube clients) — may take a few seconds. */
+    public static List<Fmt> extraFormats(String videoId) {
+        ArrayList<Fmt> out = new ArrayList<>();
+        if (videoId == null || videoId.length() < 6) return out;
         AudioSource page = null;
         try {
             page = pageSource(videoId, false);
@@ -1227,6 +1249,12 @@ public class DownloadService extends Service {
                         "track:" + videoId + ":m4a", aac.bitrate, "m4a", KIND_AUDIO));
             }
         }
+        return out;
+    }
+
+    public static List<Fmt> getFormats(String videoId) {
+        ArrayList<Fmt> out = new ArrayList<>(quickFormats(videoId));
+        out.addAll(extraFormats(videoId));
         return out;
     }
 

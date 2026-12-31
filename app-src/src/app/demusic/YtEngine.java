@@ -76,11 +76,8 @@ public final class YtEngine {
         }
         try {
             YoutubeDL.getInstance().init(context);
-            try {
-                FFmpeg.getInstance().init(context);
-            } catch (Throwable th) {
-                DlHelper.noteError(th);
-            }
+            // ffmpeg is not initialised: the download recipe needs no conversion, and unpacking 78 MB
+            // on the first launch only delayed the first download
             injectSocks(context);
             ready = true;
             failed = false;
