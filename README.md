@@ -45,9 +45,9 @@ YoutubeExplode: InnerTube-клиенты VISIONOS → ANDROID, без yt-dlp и 
 BASE_APK=/path/DEMUSIC-2.9.1.apk \
 JDK=/path/to/jdk-17 BUILD_TOOLS=/path/to/build-tools ANDROID_JAR=/path/to/android.jar \
 CP_JARS=/path/lib1.jar:/path/lib2.jar \
-VERSION=2.9.4 VERSION_CODE=22 BASE_VERSION=2.9.1 \
+VERSION=2.9.5 VERSION_CODE=23 BASE_VERSION=2.9.1 \
 bash build.sh
-# результат: build/out/DEMUSIC-2.9.4.apk
+# результат: build/out/DEMUSIC-2.9.5.apk
 ```
 
 Тесты на JVM (без Android): `tests/DmNetTest.java` (сетевой клиент, нужны локальные HTTP/SOCKS5
@@ -62,7 +62,7 @@ APK подписан ключом из `keystore/demusic-release.jks`. **Клю�
 ## update.json
 
 ```json
-{ "versionCode": 22, "versionName": "2.9.4", "apkUrl": "...", "notesList": ["#Исправлено", "..."], "notes": "...", "sha256": "..." }
+{ "versionCode": 23, "versionName": "2.9.5", "apkUrl": "...", "notesList": ["#Исправлено", "..."], "notes": "...", "sha256": "..." }
 ```
 
 Приложение проверяет его при запуске (`raw.githubusercontent.com`), показывает окно обновлений
@@ -71,6 +71,13 @@ APK подписан ключом из `keystore/demusic-release.jks`. **Клю�
 
 ## История версий
 
+* **2.9.5** — скачивание больше не зависит от ссылки на звук: страница запоминает всё, что плеер
+  проиграл (`SourceBuffer.appendBuffer`), и файл собирается из этой записи; ссылка на поток нужна только
+  если записи нет. Окно скачивания остаётся открытым и показывает ход работы и текст ошибки, кнопка
+  «Скопировать отчёт» копирует журнал загрузки. Если общая папка «Музыка» отказала, файл сохраняется в
+  папку приложения. Старт: логотип на экране, главная страница загружается один раз — когда соединение
+  готово (без промежуточной страницы). Полноэкранный режим доведён до конца (`setDecorFitsSystemWindows(false)`
+  + отступы только для строки состояния и клавиатуры).
 * **2.9.4** — скачивание идёт через саму страницу: ссылка на звук берётся у плеера (тот же поток, что
   играет сейчас) или у сайта изнутри страницы (клиент сайта + cookies пользователя), файл тоже можно
   забрать через страницу — тот же канал, что и воспроизведение; собственные InnerTube-клиенты и yt-dlp

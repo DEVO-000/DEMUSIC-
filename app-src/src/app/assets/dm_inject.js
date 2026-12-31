@@ -575,4 +575,78 @@
       } catch (e) { try { DmNative.dlDone(jobId, false, String(e)); } catch (__) {} }
     };
   })();
+  // === 9) Recording: every piece of sound the player hands to its media source is kept in memory ===
+  // (the same bytes it plays — no request to YouTube is needed to save the song)
+  (function () {
+    var R = window.__dmRec = { vid: '', mime: '', chunks: [], bytes: 0, lastStart: -1, sb: null };
+    function isSound(type) { return /^audio\//.test(type) || /mp4a|opus|vorbis/.test(type); }
+    function reset(vid) { R.vid = vid || ''; R.mime = ''; R.chunks = []; R.bytes = 0; R.lastStart = -1; }
+    function endOf(sb) { try { var b = sb.buffered; return b && b.length ? b.end(b.length - 1) : 0; } catch (_) { return 0; } }
+    try {
+      var MS = window.MediaSource;
+      if (MS && MS.prototype && MS.prototype.addSourceBuffer) {
+        var oAdd = MS.prototype.addSourceBuffer;
+        MS.prototype.addSourceBuffer = function (type) {
+          var sb = oAdd.apply(this, arguments);
+          try { sb.__dmType = String(type); if (isSound(String(type))) sb.__dmSound = true; } catch (_) {}
+          return sb;
+        };
+      }
+      var SB = window.SourceBuffer;
+      if (SB && SB.prototype && SB.prototype.appendBuffer) {
+        var oAppend = SB.prototype.appendBuffer;
+        SB.prototype.appendBuffer = function (data) {
+          try {
+            if (this.__dmSound) {
+              var vid = window.__dmStreamId || '';
+              if (vid && R.vid && vid !== R.vid) reset(vid);
+              if (!R.vid) R.vid = vid;
+              var start = endOf(this);
+              // the player only moves forward; a smaller start means it is re-adding what we already have
+              if (start + 0.25 >= R.lastStart) {
+                if (!R.mime) R.mime = this.__dmType;
+                var u = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer || data);
+                R.chunks.push({ start: start, data: u.slice(0) });
+                R.bytes += u.length;
+                R.lastStart = start;
+                R.sb = this;
+              }
+            }
+          } catch (_) {}
+          return oAppend.apply(this, arguments);
+        };
+      }
+    } catch (_) {}
+    function duration() { try { var v = window.__dmVideo && __dmVideo(); return v && isFinite(v.duration) ? v.duration : 0; } catch (_) { return 0; } }
+    function info(vid) {
+      var dur = duration();
+      var end = R.sb ? endOf(R.sb) : 0;
+      return JSON.stringify({ vid: R.vid, mime: R.mime, bytes: R.bytes, n: R.chunks.length, dur: dur, end: end, start0: R.chunks.length ? R.chunks[0].start : -1,
+        same: !vid || !R.vid || vid === R.vid });
+    }
+    window.__dmRecInfo = function (vid) { try { return info(vid); } catch (_) { return null; } };
+    // hands the recorded sound to the app (same pieces as __dmFetchStream)
+    window.__dmRecSend = function (jobId, vid) {
+      try {
+        if (vid && R.vid && vid !== R.vid) { DmNative.dlDone(jobId, false, 'запись другой песни'); return; }
+        if (!R.chunks.length) { DmNative.dlDone(jobId, false, 'плеер ещё ничего не проиграл'); return; }
+        R.chunks.sort(function (a, b) { return a.start - b.start; });
+        var total = 0, i; for (i = 0; i < R.chunks.length; i++) total += R.chunks[i].data.length;
+        DmNative.dlStart(jobId, total);
+        var idx = 0, buf = new Uint8Array(262144), n = 0;
+        function b64(u) { var s = ''; for (var k = 0; k < u.length; k += 32768) s += String.fromCharCode.apply(null, u.subarray(k, Math.min(u.length, k + 32768))); return btoa(s); }
+        function flush() { if (!n) return; DmNative.dlChunk(jobId, idx++, b64(buf.subarray(0, n))); n = 0; }
+        for (i = 0; i < R.chunks.length; i++) {
+          var d = R.chunks[i].data, off = 0;
+          while (off < d.length) {
+            var take = Math.min(buf.length - n, d.length - off);
+            buf.set(d.subarray(off, off + take), n); n += take; off += take;
+            if (n === buf.length) flush();
+          }
+        }
+        flush();
+        DmNative.dlDone(jobId, true, '');
+      } catch (e) { try { DmNative.dlDone(jobId, false, String(e)); } catch (_) {} }
+    };
+  })();
 })();

@@ -84,6 +84,46 @@ public class DownloadService extends Service {
         }
     }
 
+    /** Live state of one download, read by the download window (and copied into a report). */
+    static final class Status {
+        static final int KEEP = 30;
+        volatile String line = "в очереди";
+        volatile int pct = -1;
+        volatile Boolean ok;
+        final ArrayList<String> log = new ArrayList<>();
+        final long t0 = System.currentTimeMillis();
+
+        void step(String text) {
+            line = text;
+            synchronized (log) {
+                log.add(((System.currentTimeMillis() - t0) / 1000) + " с — " + text);
+            }
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Status> STATUSES = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static Status status(int id) {
+        return STATUSES.get(id);
+    }
+
+    private static Status newStatus(int id) {
+        Status st = new Status();
+        STATUSES.put(id, st);
+        if (STATUSES.size() > Status.KEEP) {
+            java.util.ArrayList<Integer> keys = new java.util.ArrayList<>(STATUSES.keySet());
+            java.util.Collections.sort(keys);
+            for (int i = 0; i < keys.size() - Status.KEEP; i++) STATUSES.remove(keys.get(i));
+        }
+        return st;
+    }
+
+    private static void step(Job job, String text) {
+        Status st = job.status;
+        if (st == null) st = job.status = newStatus(job.id);
+        st.step(text);
+    }
+
     static final class Job {
         final int id;
         volatile String url;
@@ -105,7 +145,9 @@ public class DownloadService extends Service {
         volatile File part;
         volatile File part2;
         volatile File result;
+        volatile String savedTo;
         volatile String stage = "";      // "" downloading, "convert" encoding to MP3
+        volatile Status status;
         volatile String error;
         volatile Thread worker;
         boolean counted;
@@ -137,29 +179,36 @@ public class DownloadService extends Service {
         download(context, url, name, videoId, KIND_STREAM);
     }
 
-    public static void download(Context context, String url, String name, String videoId, int kind) {
-        enqueue(context, url, name, false, videoId, kind, "", "");
+    /** @return job id, or -1 */
+    public static int download(Context context, String url, String name, String videoId, int kind) {
+        return enqueue(context, url, name, false, videoId, kind, "", "");
     }
 
     /** Same, plus the track's title/artist (used for the file name and the MP3 tags). */
-    public static void download(Context context, String url, String name, String videoId, int kind, String title, String artist) {
-        enqueue(context, url, name, false, videoId, kind, title == null ? "" : title, artist == null ? "" : artist);
+    public static int download(Context context, String url, String name, String videoId, int kind, String title, String artist) {
+        return enqueue(context, url, name, false, videoId, kind, title == null ? "" : title, artist == null ? "" : artist);
     }
 
     public static void enqueueUpdate(Context context, String url, String name) {
         enqueue(context, url, name, true, "", KIND_STREAM, "", "");
     }
 
-    private static void enqueue(Context context, String url, String name, boolean update, String videoId, int kind, String title, String artist) {
+    private static int enqueue(Context context, String url, String name, boolean update, String videoId, int kind, String title, String artist) {
         Context app = context.getApplicationContext();
         if (name == null) name = "";
+        final int id = NEXT_ID.getAndIncrement();
+        final Status st = newStatus(id);
+        st.step(update ? "обновление в очереди" : "в очереди");
         if (url == null || (!url.startsWith("http://") && !url.startsWith("https://") && !YtEngine.isYtdlp(url) && !isTrack(url))) {
+            st.step("ошибка: некорректная ссылка");
+            st.ok = false;
             DlHelper.errorToast(app, name, new Exception("некорректная ссылка"));
-            return;
+            return id;
         }
         try {
             Intent i = new Intent(app, DownloadService.class);
             i.setAction(ACTION_ENQUEUE);
+            i.putExtra("id", id);
             i.putExtra("url", url);
             i.putExtra("name", name);
             i.putExtra("update", update);
@@ -184,11 +233,16 @@ public class DownloadService extends Service {
                 DlHelper.resultToastRunning(app, update ? "обновление " + name : name);
                 if (!YtEngine.isYtdlp(url) || Bypass.isAlive()) Bypass.ensureRunning(app);
             } else {
+                st.step("ошибка: не удалось запустить сервис загрузки");
+                st.ok = false;
                 DlHelper.errorToast(app, name, new Exception("не удалось запустить сервис загрузки"));
             }
         } catch (Throwable th) {
+            st.step("ошибка запуска: " + DlHelper.text(th));
+            st.ok = false;
             DlHelper.errorToast(app, name, th);
         }
+        return id;
     }
 
     public static void cancel(Context context, int id) {
@@ -257,7 +311,10 @@ public class DownloadService extends Service {
                 if (jobs.isEmpty()) stopCleanly();
                 return START_NOT_STICKY;
         }
-        Job job = new Job(NEXT_ID.getAndIncrement(), intent.getStringExtra("url"), intent.getStringExtra("name"), intent.getBooleanExtra("update", false));
+        int wantedId = intent.getIntExtra("id", -1);
+        Job job = new Job(wantedId >= 0 ? wantedId : NEXT_ID.getAndIncrement(), intent.getStringExtra("url"), intent.getStringExtra("name"), intent.getBooleanExtra("update", false));
+        job.status = STATUSES.containsKey(job.id) ? STATUSES.get(job.id) : newStatus(job.id);
+        step(job, "запуск");
         job.videoId = intent.getStringExtra("videoId");
         if (job.videoId == null) job.videoId = "";
         job.kind = intent.getIntExtra("kind", KIND_STREAM);
@@ -358,6 +415,19 @@ public class DownloadService extends Service {
             outcome = STATE_ERROR;
         }
         if (job.cancelled) outcome = STATE_CANCELLED;
+        if (job.status != null) {
+            if (outcome == STATE_DONE) {
+                job.status.ok = true;
+                job.status.step("готово: " + (job.name2 != null ? job.name2 : job.name) + (job.savedTo == null ? "" : " → " + job.savedTo));
+            } else if (outcome == STATE_CANCELLED) {
+                job.status.ok = false;
+                job.status.step("отменено");
+            } else {
+                job.status.ok = false;
+                String e = job.error == null ? DlHelper.lastErrorText() : job.error;
+                job.status.step("ошибка: " + (e == null || e.isEmpty() ? "неизвестная" : e));
+            }
+        }
         boolean idle;
         synchronized (lock) {
             job.state = outcome;
@@ -396,6 +466,10 @@ public class DownloadService extends Service {
             if (job == null) return;
             job.cancelled = true;
             job.state = STATE_CANCELLED;
+            if (job.status != null) {
+                job.status.ok = false;
+                job.status.step("отменено");
+            }
             jobs.remove(job);
             queue.remove(job);
             release(job);
@@ -732,6 +806,33 @@ public class DownloadService extends Service {
         };
         try {
             MainActivity.pageFetchStart(job.id, url);
+            return pageWait(job, d, part);
+        } finally {
+            PAGE_DLS.remove(job.id);
+        }
+    }
+
+    /** Hands the sound the player has already played (recorded by the page) to the job; no network needed. */
+    private boolean pageRecord(Job job, String vid) throws Exception {
+        File part = job.part;
+        //noinspection ResultOfMethodCallIgnored
+        part.delete();
+        final PageDl d = pageDl(job.id, part);
+        d.onChunk = () -> {
+            job.done = d.bytes;
+            job.total = d.total;
+            notifyProgress(job);
+        };
+        try {
+            MainActivity.pageRecSend(job.id, vid);
+            return pageWait(job, d, part);
+        } finally {
+            PAGE_DLS.remove(job.id);
+        }
+    }
+
+    private boolean pageWait(Job job, PageDl d, File part) throws Exception {
+        {
             long deadline = System.currentTimeMillis() + 20 * 60 * 1000L;
             while (!d.done) {
                 if (job.cancelled) return false;
@@ -743,8 +844,6 @@ public class DownloadService extends Service {
             }
             if (!d.ok) throw new IOException(d.err);
             return part.length() > 1000;
-        } finally {
-            PAGE_DLS.remove(job.id);
         }
     }
 
@@ -820,10 +919,11 @@ public class DownloadService extends Service {
     }
 
     /**
-     * Downloads the song's audio and makes an MP3 (or keeps AAC as M4A). The stream comes from the page
-     * itself when possible (the same URL the player plays — it cannot be refused), otherwise from the
-     * InnerTube clients; the bytes travel through the app's HTTP client or, if that is refused, through
-     * the page. If MP3 encoding fails, the original sound is saved instead of nothing.
+     * Downloads the song's sound and makes an MP3 (or keeps AAC as M4A). Ways, in order:
+     * 1. the sound the player has already played — recorded by the page, no request to YouTube at all;
+     * 2. the stream URL the page knows, fetched inside the page (the same channel as playback);
+     * 3. the InnerTube clients of the app (YoutubeExplode recipe), fetched by the app's HTTP client;
+     * 4. yt-dlp. If MP3 encoding fails, the original sound is saved instead of nothing.
      */
     private int downloadTrack(Job job) {
         String[] tp = trackParts(job.url);
@@ -836,98 +936,143 @@ public class DownloadService extends Service {
         File out = new File(dir, "track." + job.id + (mp3 ? ".mp3" : ".m4a"));
         job.part2 = out;
         try {
-            AudioSource src = null;
-            YtDirect.Stream stream = null;
             String lastErr = "";
             boolean complete = false;
-            for (int attempt = 1; !complete && attempt <= 3; attempt++) {
-                if (job.cancelled) return STATE_CANCELLED;
-                // 1. where is the sound?
-                src = null;
-                try {
-                    if (attempt == 1 && lastPage != null && vid.equals(lastPage.videoId)) {
-                        src = lastPage;                       // the download window just fetched it
-                    } else {
-                        src = acquire(vid, true);
+            String rawExt = "";
+            // 1. the recording of the player
+            try {
+                step(job, "Ищем запись звука в плеере…");
+                org.json.JSONObject rec = MainActivity.pageRecInfo(vid);
+                if (rec != null && rec.optLong("bytes", 0) > 150000 && rec.optBoolean("same", true) && rec.optDouble("start0", 1e9) <= 1.5) {
+                    long bytes = rec.optLong("bytes", 0);
+                    double dur = rec.optDouble("dur", 0), end = rec.optDouble("end", 0);
+                    if (dur > 0 && end < dur - 1.5 && !(job.title == null || job.title.isEmpty())) {
+                        step(job, "Плеер ещё буферизует песню (" + human(bytes) + ") — ждём");
+                        long until = System.currentTimeMillis() + 45000L;
+                        while (System.currentTimeMillis() < until && !job.cancelled) {
+                            Thread.sleep(2500L);
+                            org.json.JSONObject again = MainActivity.pageRecInfo(vid);
+                            if (again == null) break;
+                            bytes = again.optLong("bytes", 0);
+                            end = again.optDouble("end", 0);
+                            if (end >= again.optDouble("dur", 0) - 1.5) break;
+                        }
                     }
-                } catch (Throwable th) {
-                    DlHelper.noteError(th);
-                    lastErr = describe(th);
+                    step(job, "Забираем записанный звук из плеера (" + human(bytes) + ")…");
+                    String mime = rec.optString("mime", "");
+                    rawExt = mime.contains("webm") ? "webm" : mime.startsWith("video/") ? "mp4" : "m4a";
+                    complete = pageRecord(job, vid);
+                    if (complete) step(job, "Запись получена (" + human(part.length()) + ")");
+                    else lastErr = job.error == null ? "страница не отдала запись" : job.error;
+                } else {
+                    step(job, rec == null ? "Записи в плеере нет — ищем ссылку на звук" : "Запись неполная (" + human(rec.optLong("bytes", 0)) + ") — ищем ссылку на звук");
                 }
-                if (src == null) {
+            } catch (Throwable th) {
+                DlHelper.noteError(th);
+                lastErr = "запись: " + describe(th);
+                step(job, "Запись не удалась: " + describe(th));
+                //noinspection ResultOfMethodCallIgnored
+                part.delete();
+            }
+            // 2-4. stream URLs
+            YtDirect.Stream stream = null;
+            if (!complete) {
+                rawExt = "";
+                for (int attempt = 1; !complete && attempt <= 3; attempt++) {
+                    if (job.cancelled) return STATE_CANCELLED;
+                    AudioSource src = null;
                     try {
-                        src = acquire(vid, false);
+                        if (attempt == 1 && lastPage != null && vid.equals(lastPage.videoId)) {
+                            src = lastPage;
+                        } else {
+                            src = acquire(vid, true);
+                        }
                     } catch (Throwable th) {
                         DlHelper.noteError(th);
                         lastErr = describe(th);
-                        if (th instanceof YtDirect.Unplayable) {
-                            job.error = "YouTube не отдаёт эту песню: " + describe(th);
+                    }
+                    if (src == null) {
+                        try {
+                            src = acquire(vid, false);
+                        } catch (Throwable th) {
+                            DlHelper.noteError(th);
+                            lastErr = describe(th);
+                            if (th instanceof YtDirect.Unplayable) {
+                                step(job, "YouTube не отдаёт эту песню: " + describe(th));
+                            }
+                        }
+                    }
+                    if (src == null) continue;
+                    stream = pick(src, mp3);
+                    if (stream == null) {
+                        if (!mp3) {
+                            step(job, "У этой песни нет звука в формате AAC — скачайте MP3");
+                            job.error = "У этой песни нет звука в формате AAC — скачайте MP3";
                             return STATE_ERROR;
                         }
+                        lastErr = "нет звукового потока";
+                        continue;
                     }
-                }
-                if (src == null) continue;
-                stream = pick(src, mp3);
-                if (stream == null) {
-                    if (!mp3) { job.error = "У этой песни нет звука в формате AAC — скачайте MP3"; return STATE_ERROR; }
-                    lastErr = "нет звукового потока";
-                    continue;
-                }
-                if ((job.title == null || job.title.isEmpty()) && !src.title.isEmpty()) job.title = src.title;
-                if ((job.artist == null || job.artist.isEmpty()) && !src.artist.isEmpty()) job.artist = src.artist;
-                job.name2 = fileName(job.artist, job.title, vid, mp3 ? "mp3" : "m4a");
-                // 2. get the bytes: the page first when it is the source, otherwise the app's client
-                boolean viaPageFirst = src.page;
-                for (int route = 0; route < 2 && !complete; route++) {
-                    boolean usePage = viaPageFirst ? route == 0 : route == 1;
-                    if (job.cancelled) return STATE_CANCELLED;
-                    try {
-                        if (usePage) {
-                            complete = pageFetch(job, stream.url);
-                            if (!complete) lastErr = job.error == null ? "страница не отдала файл" : job.error;
-                        } else {
-                            final long expected = stream.contentLength > 0 ? stream.contentLength : -1L;
-                            complete = DmNet.download(stream.url, part, YtDirect.streamHeaders(), () -> job.cancelled, (done, total) -> {
-                                job.done = done;
-                                job.total = total > 0 ? total : expected;
-                                notifyProgress(job);
-                            }, 4);
+                    if ((job.title == null || job.title.isEmpty()) && !src.title.isEmpty()) job.title = src.title;
+                    if ((job.artist == null || job.artist.isEmpty()) && !src.artist.isEmpty()) job.artist = src.artist;
+                    rawExt = stream.aac() ? "m4a" : "webm";
+                    boolean viaPageFirst = src.page;
+                    for (int route = 0; route < 2 && !complete; route++) {
+                        boolean usePage = viaPageFirst ? route == 0 : route == 1;
+                        if (job.cancelled) return STATE_CANCELLED;
+                        try {
+                            if (usePage) {
+                                step(job, "Качаем звук через страницу (попытка " + attempt + ")…");
+                                complete = pageFetch(job, stream.url);
+                                if (!complete) lastErr = job.error == null ? "страница не отдала файл" : job.error;
+                            } else {
+                                step(job, "Качаем звук приложением (попытка " + attempt + ")…");
+                                final long expected = stream.contentLength > 0 ? stream.contentLength : -1L;
+                                complete = DmNet.download(stream.url, part, YtDirect.streamHeaders(), () -> job.cancelled, (done, total) -> {
+                                    job.done = done;
+                                    job.total = total > 0 ? total : expected;
+                                    notifyProgress(job);
+                                }, 4);
+                            }
+                        } catch (DmNet.HttpException e) {
+                            DlHelper.noteError(e);
+                            lastErr = "HTTP " + e.code;
+                            step(job, "Сервер отказал: HTTP " + e.code);
+                            //noinspection ResultOfMethodCallIgnored
+                            part.delete();
+                            job.done = 0;
+                            job.total = -1;
+                        } catch (Exception e) {
+                            DlHelper.noteError(e);
+                            lastErr = describe(e);
+                            step(job, "Не вышло: " + describe(e));
+                            //noinspection ResultOfMethodCallIgnored
+                            part.delete();
+                            job.done = 0;
+                            job.total = -1;
                         }
-                    } catch (DmNet.HttpException e) {
-                        DlHelper.noteError(e);
-                        lastErr = "HTTP " + e.code;
-                        //noinspection ResultOfMethodCallIgnored
-                        part.delete();
-                        job.done = 0;
-                        job.total = -1;
-                    } catch (Exception e) {
-                        DlHelper.noteError(e);
-                        lastErr = describe(e);
-                        //noinspection ResultOfMethodCallIgnored
-                        part.delete();
-                        job.done = 0;
-                        job.total = -1;
                     }
-                }
-                if (!complete && attempt < 3) {
-                    job.error = "пробую другой способ (" + (attempt + 1) + "/3): " + lastErr;
-                    notifyProgress(job);
                 }
             }
             if (!complete || job.cancelled) {
                 //noinspection ResultOfMethodCallIgnored
                 part.delete();
+                if (!job.cancelled) step(job, "Звук получить не удалось: " + lastErr);
                 job.error = job.cancelled ? null : "Не удалось скачать звук: " + lastErr;
                 return job.cancelled ? STATE_CANCELLED : STATE_ERROR;
             }
-            // 3. MP3 with tags; if the encoder fails, keep the original sound instead of nothing
+            if ((job.title == null || job.title.isEmpty()) && lastPage != null && vid.equals(lastPage.videoId)) job.title = lastPage.title;
+            if ((job.artist == null || job.artist.isEmpty()) && lastPage != null && vid.equals(lastPage.videoId)) job.artist = lastPage.artist;
+            job.name2 = fileName(job.artist, job.title, vid, mp3 ? "mp3" : (rawExt.isEmpty() ? "m4a" : rawExt));
+            // MP3 with tags; if the encoder fails, keep the original sound instead of nothing
             job.error = null;
             File result = out;
-            boolean raw = false;
+            boolean raw = !mp3;
             if (mp3) {
                 job.stage = "convert";
                 job.startedAt = System.currentTimeMillis();
                 job.total = part.length() * 1000L;
+                step(job, "Кодируем MP3 (" + human(part.length()) + " звука)…");
                 byte[] cover = null;
                 try {
                     cover = coverBytes(vid);
@@ -940,24 +1085,25 @@ public class DownloadService extends Service {
                         job.done = (long) (fraction * job.total);
                         notifyProgress(job);
                     }, () -> job.cancelled);
+                    step(job, "MP3 готов");
                 } catch (Throwable th) {
                     DlHelper.noteError(th);
                     if (job.cancelled) return STATE_CANCELLED;
                     //noinspection ResultOfMethodCallIgnored
                     out.delete();
                     raw = true;
+                    step(job, "Кодирование MP3 не удалось (" + describe(th) + ") — сохраняем оригинальный звук");
                 }
             } else {
                 AudioConvert.copy(part, out);
             }
             if (raw) {
-                String ext = stream.aac() ? "m4a" : "webm";
+                String ext = rawExt.isEmpty() ? "m4a" : rawExt;
                 File rawOut = new File(dir, "track." + job.id + "." + ext);
                 if (!part.renameTo(rawOut)) AudioConvert.copy(part, rawOut);
                 result = rawOut;
                 int dot = job.name2.lastIndexOf('.');
                 job.name2 = (dot > 0 ? job.name2.substring(0, dot) : job.name2) + "." + ext;
-                job.error = null;
             }
             if (job.cancelled) {
                 //noinspection ResultOfMethodCallIgnored
@@ -966,6 +1112,7 @@ public class DownloadService extends Service {
             }
             job.stage = "";
             job.done = job.total;
+            step(job, "Сохраняем " + job.name2 + "…");
             int saved = saveFile(job.name2, result);
             //noinspection ResultOfMethodCallIgnored
             result.delete();
@@ -974,11 +1121,20 @@ public class DownloadService extends Service {
             job.part = null;
             job.part2 = null;
             job.result = null;
-            job.error = saved == 1 ? null : (DlHelper.lastErrorText() == null || DlHelper.lastErrorText().isEmpty() ? "не удалось сохранить в Music/DEMUSIC+" : DlHelper.lastErrorText());
-            return saved == 1 ? STATE_DONE : STATE_ERROR;
+            if (saved == 1 || saved == 3) {
+                job.error = null;
+                job.savedTo = saved == 1 ? "Музыка/DEMUSIC+" : "Android/data/app.demusic/files/Music/DEMUSIC+";
+                step(job, "Сохранено в " + job.savedTo);
+                return STATE_DONE;
+            }
+            String e = DlHelper.lastErrorText();
+            job.error = (e == null || e.isEmpty() ? "не удалось сохранить файл" : e);
+            step(job, "Сохранить не удалось: " + job.error);
+            return STATE_ERROR;
         } catch (Throwable th) {
             DlHelper.noteError(th);
             job.error = DlHelper.text(th);
+            step(job, "ошибка: " + DlHelper.text(th));
             //noinspection ResultOfMethodCallIgnored
             part.delete();
             //noinspection ResultOfMethodCallIgnored
@@ -987,10 +1143,6 @@ public class DownloadService extends Service {
         } finally {
             job.stage = "";
         }
-    }
-
-    private static AudioSource unusedPageSourceFromCache() {
-        return null;
     }
 
     private static byte[] coverBytes(String vid) {
@@ -1313,6 +1465,7 @@ public class DownloadService extends Service {
     }
 
     private void notifyProgress(Job job) {
+        if (job.status != null && job.total > 0) job.status.pct = percent(job.done, job.total);
         long now = System.currentTimeMillis();
         if (now - job.lastNotify < PROGRESS_INTERVAL_MS) return;
         job.lastNotify = now;
@@ -1405,7 +1558,7 @@ public class DownloadService extends Service {
         return t.isEmpty() ? "track.m4a" : t;
     }
 
-    /** @return 1 saved, 2 failed. */
+    /** @return 1 saved to the shared Music folder, 3 saved to the app's own folder, 2 failed. */
     private int saveFile(String name, File src) {
         String lower = (name == null ? "" : name).toLowerCase(Locale.US);
         boolean isMkv = lower.endsWith(".mkv") || lower.endsWith(".mp4");
@@ -1445,7 +1598,9 @@ public class DownloadService extends Service {
                     } catch (Throwable ignored) {
                     }
                 }
-                return 2;
+                // the shared Music folder refused: the file must not be lost, keep it in the app's own music folder
+                int fallback = saveToAppFolder(name, src, isMkv);
+                return fallback == 1 ? 3 : 2;
             }
         } else {
             try {
@@ -1459,11 +1614,25 @@ public class DownloadService extends Service {
                 try (FileOutputStream fos = new FileOutputStream(new File(dir, sanitizeFile(name)))) {
                     DmNet.copy(src, fos);
                 }
-                return 1;
+                return checkSelfPermission("android.permission.WRITE_EXTERNAL_STORAGE") == android.content.pm.PackageManager.PERMISSION_GRANTED ? 1 : 3;
             } catch (Throwable th) {
                 DlHelper.noteError(th);
                 return 2;
             }
+        }
+    }
+
+    private int saveToAppFolder(String name, File src, boolean video) {
+        try {
+            File dir = new File(getExternalFilesDir(video ? Environment.DIRECTORY_DOWNLOADS : Environment.DIRECTORY_MUSIC), "DEMUSIC+");
+            if (!dir.exists()) dir.mkdirs();
+            try (FileOutputStream fos = new FileOutputStream(new File(dir, sanitizeFile(name)))) {
+                DmNet.copy(src, fos);
+            }
+            return 1;
+        } catch (Throwable th) {
+            DlHelper.noteError(th);
+            return 2;
         }
     }
 

@@ -678,9 +678,11 @@ public final class DmWindow {
         restyle(downloadCard, 26);
         if (dlHeart != null) dlHeart.setImageResource(PlaybackService.isLiked() ? R.drawable.ic_dm_heart : R.drawable.ic_dm_heart_border);
         dlList.removeAllViews();
+        dlList.setVisibility(View.VISIBLE);
         dlBtnRow.setVisibility(View.GONE);
+        if (reportBtn != null) reportBtn.setVisibility(View.GONE);
         dlStatus.setVisibility(View.VISIBLE);
-        dlStatus.setText("Ищем ссылку на звук…");
+        dlStatus.setText("Ищем звук песни…");
         dlProgress.setVisibility(View.VISIBLE);
         openCard(dlWrap);
         final String vid = this.dlVideoId;
@@ -695,6 +697,8 @@ public final class DmWindow {
             activity.runOnUiThread(() -> fetchFormatsDone(result));
         }, "dm-fmt").start();
     }
+
+    private TextView reportBtn;
 
     private void buildDownloadCard() {
         downloadCard = baseCard(26, 20, 18, 20, 18);
@@ -762,6 +766,23 @@ public final class DmWindow {
         dlBtn.setPadding(0, dp(13), 0, dp(13));
         btns.addView(dlBtn, new LinearLayout.LayoutParams(-1, -2));
         dlBtn.setOnClickListener(v -> onDownloadPressed());
+        TextView rep = new TextView(activity);
+        dmFont(rep);
+        reportBtn = rep;
+        rep.setText("Скопировать отчёт");
+        rep.setTextColor(palette().getInk());
+        rep.setTextSize(14f);
+        dmFontStyled(rep, 1);
+        rep.setGravity(Gravity.CENTER);
+        rep.setPadding(0, dp(11), 0, dp(11));
+        GradientDrawable repBg = new GradientDrawable();
+        repBg.setColor(palette().getCard());
+        repBg.setCornerRadius(24f * activity.getResources().getDisplayMetrics().density);
+        rep.setBackground(repBg);
+        rep.setVisibility(View.GONE);
+        LinearLayout.LayoutParams repLp = new LinearLayout.LayoutParams(-1, -2);
+        repLp.topMargin = dp(8);
+        downloadCard.addView(rep, repLp);
         dlWrap = wrap(downloadCard, false);
         attach(dlWrap);
     }
@@ -774,8 +795,73 @@ public final class DmWindow {
         List<DownloadService.Fmt> list = formats;
         if (list == null || selected >= list.size()) return;
         DownloadService.Fmt fmt = list.get(selected);
-        close();
-        DownloadService.download(activity, fmt.url, DownloadService.fileName(dlArtist, dlTitle, dlVideoId, fmt.ext), dlVideoId, fmt.kind, dlTitle, dlArtist);
+        int jobId = DownloadService.download(activity, fmt.url, DownloadService.fileName(dlArtist, dlTitle, dlVideoId, fmt.ext), dlVideoId, fmt.kind, dlTitle, dlArtist);
+        showJob(jobId);
+    }
+
+    /** The window stays open and shows what the download is doing, so a failure explains itself. */
+    private void showJob(final int jobId) {
+        if (dlList != null) dlList.setVisibility(View.GONE);
+        if (dlBtnRow != null) dlBtnRow.setVisibility(View.GONE);
+        if (reportBtn != null) reportBtn.setVisibility(View.GONE);
+        dlStatus.setVisibility(View.VISIBLE);
+        dlStatus.setText("Запуск…");
+        dlProgress.setIndeterminate(true);
+        dlProgress.setVisibility(View.VISIBLE);
+        if (reportBtn != null) reportBtn.setOnClickListener(v -> copyReport(jobId));
+        relayoutOpen();
+        pollJob(jobId);
+    }
+
+    private void pollJob(final int jobId) {
+        if (downloadCard == null || dlWrap == null || dlWrap.getVisibility() != View.VISIBLE) return;
+        DownloadService.Status st = DownloadService.status(jobId);
+        if (st == null) {
+            dlStatus.setText("Загрузка не запустилась");
+            dlProgress.setVisibility(View.GONE);
+            return;
+        }
+        dlStatus.setText(st.pct >= 0 && st.ok == null ? st.line + " · " + st.pct + "%" : st.line);
+        if (st.ok == null) {
+            activity.root.postDelayed(() -> pollJob(jobId), 350L);
+            return;
+        }
+        dlProgress.setVisibility(View.GONE);
+        dlStatus.setText(Boolean.TRUE.equals(st.ok) ? st.line : "Не получилось.\n" + st.line);
+        if (reportBtn != null) reportBtn.setVisibility(View.VISIBLE);
+        relayoutOpen();
+    }
+
+    /** Everything the download did, ready to paste into a message. */
+    private String reportText(int jobId) {
+        DownloadService.Status st = DownloadService.status(jobId);
+        StringBuilder sb = new StringBuilder();
+        sb.append("DEMUSIC+ ").append(MainActivity.VERSION).append(", Android ").append(android.os.Build.VERSION.RELEASE)
+                .append(", ").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL).append('\n');
+        sb.append("Песня: ").append(dlArtist.isEmpty() ? "" : dlArtist + " — ").append(dlTitle.isEmpty() ? dlVideoId : dlTitle).append('\n');
+        if (st == null) {
+            sb.append("Задание ").append(jobId).append(" не найдено");
+        } else {
+            synchronized (st.log) {
+                for (String line : st.log) sb.append(line).append('\n');
+            }
+        }
+        sb.append("Обход: ").append(activity.currentStrategyText()).append('\n');
+        sb.append("VPN: ").append(VpnUtil.isVpnActive(activity) ? "да" : "нет");
+        return sb.toString();
+    }
+
+    private void copyReport(int jobId) {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+            android.content.ClipData clip = android.content.ClipData.newPlainText("DEMUSIC+ отчёт", reportText(jobId));
+            if (cm != null) {
+                cm.setPrimaryClip(clip);
+                android.widget.Toast.makeText(activity, "Отчёт скопирован — вставьте его в сообщение", android.widget.Toast.LENGTH_LONG).show();
+            }
+        } catch (Throwable th) {
+            DlHelper.noteError(th);
+        }
     }
 
     private void fetchFormatsDone(List<DownloadService.Fmt> list) {

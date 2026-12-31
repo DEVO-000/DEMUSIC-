@@ -29,6 +29,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONObject;
@@ -38,7 +40,7 @@ import java.io.InputStream;
 import java.util.List;
 
 public class MainActivity extends Activity {
-    static final String VERSION = "2.9.4";
+    static final String VERSION = "2.9.5";
     static final int COLOR_DANGER = 0xFFE5484D;
     static final int COLOR_OK = 0xFF34C759;
     static final int COLOR_WARN = 0xFFF5A524;
@@ -60,6 +62,7 @@ public class MainActivity extends Activity {
     LiquidGlassFab fab;
     private WebChromeClient.CustomViewCallback fullCallback;
     private View fullView;
+    private View placeholder;
     FrameLayout root;
     WebView web;
     DmWindow win;
@@ -178,6 +181,8 @@ public class MainActivity extends Activity {
         FrameLayout fl = new FrameLayout(this);
         root = fl;
         setContentView(fl);
+        buildPlaceholder();
+        setupInsets();
         buildWeb();
         buildFab();
         win = new DmWindow(this);
@@ -195,12 +200,78 @@ public class MainActivity extends Activity {
         }
         applyImmersive();
         root.post(this::applyImmersive);
+        // The home page loads once, when the connection is ready (no intermediate page first);
+        // if the engine is not ready in 8 seconds, load anyway.
         root.postDelayed(() -> {
             WebView w = web;
             if (w != null && (w.getUrl() == null || w.getUrl().startsWith("file:"))) loadHome();
-        }, 900L);
+        }, 8000L);
         DmApp.set(this);
         YtEngine.initAsync(this);
+    }
+
+    // ------------------------------------------------------------------ start-up placeholder and window insets
+
+    /** Logo on black while the home page is being prepared; fades out as soon as the page starts drawing. */
+    private void buildPlaceholder() {
+        try {
+            FrameLayout ph = new FrameLayout(this);
+            ph.setBackgroundColor(isDark ? 0xFF030303 : 0xFFFFFFFF);
+            ImageView logo = new ImageView(this);
+            logo.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            try (InputStream in = getAssets().open(isDark ? "logo_dark.jpg" : "logo_light.jpg")) {
+                Bitmap b = BitmapFactory.decodeStream(in);
+                if (b != null) logo.setImageBitmap(b);
+            } catch (Throwable ignored) {
+            }
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(150), dp(150), Gravity.CENTER);
+            ph.addView(logo, lp);
+            TextView hint = new TextView(this);
+            hint.setText("Подключаемся…");
+            hint.setTextColor(isDark ? 0xFF9B9B9B : 0xFF6E6E6E);
+            hint.setTextSize(14f);
+            FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL);
+            hl.topMargin = dp(300);
+            ph.addView(hint, hl);
+            root.addView(ph, new FrameLayout.LayoutParams(-1, -1));
+            placeholder = ph;
+        } catch (Throwable th) {
+            DlHelper.noteError(th);
+        }
+    }
+
+    private void hidePlaceholder() {
+        final View ph = placeholder;
+        if (ph == null || ph.getVisibility() != View.VISIBLE) return;
+        placeholder = null;
+        runOnUiThread(() -> {
+            try {
+                ph.animate().alpha(0f).setDuration(220L).withEndAction(() -> ph.setVisibility(View.GONE)).start();
+            } catch (Throwable ignored) {
+                ph.setVisibility(View.GONE);
+            }
+        });
+    }
+
+    /**
+     * Edge-to-edge: the window itself pads for the status bar (when it is shown) and for the keyboard,
+     * so no system bar leaves a black strip; the page draws under everything else.
+     */
+    private void setupInsets() {
+        if (Build.VERSION.SDK_INT < 30) return;
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            try {
+                int top = 0;
+                if (!immersiveWanted(this)) {
+                    top = insets.getInsets(android.view.WindowInsets.Type.statusBars() | android.view.WindowInsets.Type.displayCutout()).top;
+                }
+                int bottom = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                if (v.getPaddingTop() != top || v.getPaddingBottom() != bottom) v.setPadding(0, top, 0, bottom);
+            } catch (Throwable th) {
+                DlHelper.noteError(th);
+            }
+            return android.view.WindowInsets.CONSUMED;
+        });
     }
 
     // ------------------------------------------------------------------ status bar
@@ -243,6 +314,7 @@ public class MainActivity extends Activity {
         }
         if (Build.VERSION.SDK_INT >= 30) {
             try {
+                getWindow().setDecorFitsSystemWindows(false);
                 android.view.WindowInsetsController c = getWindow().getInsetsController();
                 if (c != null) {
                     c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
@@ -395,6 +467,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                hidePlaceholder();
                 failAttempts = 0;
                 WebReload.onLoaded();
                 if (injectJs.isEmpty()) return;
@@ -430,6 +503,11 @@ public class MainActivity extends Activity {
     }
 
     private final class DmChrome extends WebChromeClient {
+        @Override
+        public void onProgressChanged(WebView view, int progress) {
+            if (progress >= 15) hidePlaceholder();
+        }
+
         @Override
         public void onShowCustomView(View view, CustomViewCallback callback) {
             if (fullView == null) {
@@ -625,6 +703,37 @@ public class MainActivity extends Activity {
             DlHelper.noteError(th);
             return null;
         }
+    }
+
+    /** What the page has recorded of a song (the sound the player played); null if nothing. */
+    static org.json.JSONObject pageRecInfo(String videoId) {
+        MainActivity a = instance;
+        if (a == null || a.web == null || videoId == null) return null;
+        final String[] out = {null};
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        String js = "(window.__dmRecInfo ? __dmRecInfo(" + org.json.JSONObject.quote(videoId) + ") : null)";
+        a.runJsResult(js, (ValueCallback<String>) value -> {
+            out[0] = value;
+            latch.countDown();
+        });
+        try {
+            if (!latch.await(2500L, java.util.concurrent.TimeUnit.MILLISECONDS)) return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        return jsonObjectFromString(out[0]);
+    }
+
+    /** Hands the recorded sound of a song to download job {@code jobId} (pieces arrive through dlChunk/dlDone). */
+    static void pageRecSend(int jobId, String videoId) {
+        MainActivity a = instance;
+        if (a == null || a.web == null) {
+            DownloadService.pageDone(jobId, false, "страница недоступна");
+            return;
+        }
+        a.runJs("(window.__dmRecSend ? __dmRecSend(" + jobId + "," + org.json.JSONObject.quote(videoId) + ")"
+                + " : (window.DmNative && DmNative.dlDone(" + jobId + ",false,'страница не готова')))");
     }
 
     /** Starts a download inside the page (same network path and cookies as playback). */
